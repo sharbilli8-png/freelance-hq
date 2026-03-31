@@ -189,7 +189,15 @@ function renderJobs() {
           <td>${j.deadline ? `<span style="font-size:13px;">${j.deadline.slice(5)}</span><br>${daysLeft(j.deadline)}` : '<span style="color:var(--text3)">—</span>'}</td>
           <td><select class="status-select" onchange="updateStatus('${j.id}', this.value)">${statusOptions(j.status)}</select></td>
           <td><span class="note-cell">${j.notes || '<span style="color:var(--text3)">—</span>'}</span></td>
-          <td><button class="btn-danger" onclick="removeJob('${j.id}')">remove</button></td>
+          <td>
+            <div class="action-menu-wrap">
+              <button class="btn-action" onclick="toggleMenu(event,'jmenu-${j.id}')">•••</button>
+              <div class="action-menu" id="jmenu-${j.id}">
+                <div class="action-item" onclick="openEditJob('${j.id}')">✏ Edit</div>
+                <div class="action-item action-item-danger" onclick="removeJob('${j.id}')">🗑 Delete</div>
+              </div>
+            </div>
+          </td>
         </tr>`
       }).join('')
     : `<tr><td colspan="7"><div class="empty">No jobs match this filter.</div></td></tr>`
@@ -210,7 +218,15 @@ function renderClients() {
             <span style="width:7px;height:7px;border-radius:50%;background:${a.color};flex-shrink:0;"></span>${a.name}</span></td>
           <td style="color:var(--text2);font-size:12.5px;max-width:200px;">${c.prefs || '—'}</td>
           <td style="color:var(--text2);font-size:12.5px;">${c.last_job || '—'}</td>
-          <td><button class="btn-danger" onclick="removeClient('${c.id}')">remove</button></td>
+          <td>
+            <div class="action-menu-wrap">
+              <button class="btn-action" onclick="toggleMenu(event,'cmenu-${c.id}')">•••</button>
+              <div class="action-menu" id="cmenu-${c.id}">
+                <div class="action-item" onclick="openEditClient('${c.id}')">✏ Edit</div>
+                <div class="action-item action-item-danger" onclick="removeClient('${c.id}')">🗑 Delete</div>
+              </div>
+            </div>
+          </td>
         </tr>`
       }).join('')
     : `<tr><td colspan="6"><div class="empty">No clients yet. Add one below.</div></td></tr>`
@@ -318,6 +334,80 @@ window.removeAcct = function(i) {
 }
 
 // ─── Job Actions ──────────────────────────────────────────────
+// ─── Action Menu ──────────────────────────────────────────────
+window.toggleMenu = function(e, id) {
+  e.stopPropagation()
+  document.querySelectorAll('.action-menu.open').forEach(m => { if (m.id !== id) m.classList.remove('open') })
+  document.getElementById(id).classList.toggle('open')
+}
+document.addEventListener('click', () => {
+  document.querySelectorAll('.action-menu.open').forEach(m => m.classList.remove('open'))
+})
+
+// ─── Edit Job ─────────────────────────────────────────────────
+window.openEditJob = function(id) {
+  document.querySelectorAll('.action-menu.open').forEach(m => m.classList.remove('open'))
+  const j = jobs.find(x => x.id === id)
+  if (!j) return
+  document.getElementById('ej-id').value = j.id
+  document.getElementById('ej-client').value = j.client || ''
+  document.getElementById('ej-product').value = j.product || ''
+  document.getElementById('ej-assigned').innerHTML = teamOptions(j.assigned || '')
+  document.getElementById('ej-acct').innerHTML = acctOptions(j.acct)
+  document.getElementById('ej-deadline').value = j.deadline || ''
+  document.getElementById('ej-status').innerHTML = statusOptions(j.status)
+  document.getElementById('ej-notes').value = j.notes || ''
+  document.getElementById('editJobModal').style.display = 'flex'
+}
+window.closeEditJob = function() { document.getElementById('editJobModal').style.display = 'none' }
+window.saveEditJob = async function() {
+  const id = document.getElementById('ej-id').value
+  const updates = {
+    client:   document.getElementById('ej-client').value.trim(),
+    product:  document.getElementById('ej-product').value.trim() || null,
+    assigned: document.getElementById('ej-assigned').value || null,
+    acct:     parseInt(document.getElementById('ej-acct').value),
+    deadline: document.getElementById('ej-deadline').value || null,
+    status:   document.getElementById('ej-status').value,
+    notes:    document.getElementById('ej-notes').value.trim() || null,
+  }
+  if (!updates.client) { toast('Client name required', 'error'); return }
+  const { error } = await supabase.from('jobs').update(updates).eq('id', id)
+  if (error) { toast('Error saving', 'error'); return }
+  jobs = jobs.map(j => j.id === id ? { ...j, ...updates } : j)
+  closeEditJob(); renderAll(); toast('Job updated ✓')
+}
+
+// ─── Edit Client ──────────────────────────────────────────────
+window.openEditClient = function(id) {
+  document.querySelectorAll('.action-menu.open').forEach(m => m.classList.remove('open'))
+  const c = clients.find(x => x.id === id)
+  if (!c) return
+  document.getElementById('ec-id').value = c.id
+  document.getElementById('ec-name').value = c.name || ''
+  document.getElementById('ec-platform').value = c.platform || ''
+  document.getElementById('ec-acct').innerHTML = acctOptions(c.acct)
+  document.getElementById('ec-prefs').value = c.prefs || ''
+  document.getElementById('ec-lastjob').value = c.last_job || ''
+  document.getElementById('editClientModal').style.display = 'flex'
+}
+window.closeEditClient = function() { document.getElementById('editClientModal').style.display = 'none' }
+window.saveEditClient = async function() {
+  const id = document.getElementById('ec-id').value
+  const updates = {
+    name:     document.getElementById('ec-name').value.trim(),
+    platform: document.getElementById('ec-platform').value.trim() || null,
+    acct:     parseInt(document.getElementById('ec-acct').value),
+    prefs:    document.getElementById('ec-prefs').value.trim() || null,
+    last_job: document.getElementById('ec-lastjob').value.trim() || null,
+  }
+  if (!updates.name) { toast('Client name required', 'error'); return }
+  const { error } = await supabase.from('clients').update(updates).eq('id', id)
+  if (error) { toast('Error saving', 'error'); return }
+  clients = clients.map(c => c.id === id ? { ...c, ...updates } : c)
+  closeEditClient(); renderClients(); toast('Client updated ✓')
+}
+
 window.updateStatus = async function(id, status) {
   const { error } = await supabase.from('jobs').update({ status }).eq('id', id)
   if (error) { toast('Error updating', 'error'); return }
@@ -589,6 +679,46 @@ function mount() {
     <div class="modal-actions">
       <button class="btn btn-ghost" onclick="closeAcctModal()">Cancel</button>
       <button class="btn btn-primary" onclick="saveNewAcct()">Add account</button>
+    </div>
+  </div>
+</div>
+
+<!-- EDIT JOB MODAL -->
+<div class="modal-overlay" id="editJobModal" style="display:none;">
+  <div class="modal" style="width:480px;">
+    <div class="modal-title">Edit job</div>
+    <input type="hidden" id="ej-id" />
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div><div class="field-label">Client name</div><input type="text" id="ej-client" style="width:100%;" /></div>
+      <div><div class="field-label">Product / project</div><input type="text" id="ej-product" style="width:100%;" /></div>
+      <div><div class="field-label">Assigned to</div><select id="ej-assigned" style="width:100%;"></select></div>
+      <div><div class="field-label">Account</div><select id="ej-acct" style="width:100%;"></select></div>
+      <div><div class="field-label">Deadline</div><input type="date" id="ej-deadline" style="width:100%;" /></div>
+      <div><div class="field-label">Status</div><select id="ej-status" style="width:100%;"></select></div>
+      <div style="grid-column:1/-1;"><div class="field-label">Notes</div><input type="text" id="ej-notes" style="width:100%;" /></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeEditJob()">Cancel</button>
+      <button class="btn btn-primary" onclick="saveEditJob()">Save changes</button>
+    </div>
+  </div>
+</div>
+
+<!-- EDIT CLIENT MODAL -->
+<div class="modal-overlay" id="editClientModal" style="display:none;">
+  <div class="modal" style="width:480px;">
+    <div class="modal-title">Edit client</div>
+    <input type="hidden" id="ec-id" />
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div><div class="field-label">Client name</div><input type="text" id="ec-name" style="width:100%;" /></div>
+      <div><div class="field-label">Platform(s)</div><input type="text" id="ec-platform" placeholder="e.g. Instagram, TikTok" style="width:100%;" /></div>
+      <div><div class="field-label">Account</div><select id="ec-acct" style="width:100%;"></select></div>
+      <div><div class="field-label">Last job</div><input type="text" id="ec-lastjob" style="width:100%;" /></div>
+      <div style="grid-column:1/-1;"><div class="field-label">Preferences / notes</div><input type="text" id="ec-prefs" style="width:100%;" /></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeEditClient()">Cancel</button>
+      <button class="btn btn-primary" onclick="saveEditClient()">Save changes</button>
     </div>
   </div>
 </div>
