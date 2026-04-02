@@ -22,7 +22,6 @@ let jobs = [], clients = [], comms = [], activityLog = []
 let hiddenLogIds = new Set()
 let accts         = [{ name: 'Hamza', color: '#7c5cfc' }, { name: 'Faraz', color: '#22e87a' }, { name: 'Irfan', color: '#ffaa20' }]
 let teamMembers   = []
-let commPlatforms = ['WhatsApp', 'Discord', 'Email', 'Slack']
 let activeTab = -1, activeStatus = 'all'
 let selectedAcctColor = ACCT_COLORS[0]
 
@@ -31,9 +30,8 @@ async function loadSettings() {
   const { data } = await supabase.from('settings').select('*')
   if (!data) return
   for (const row of data) {
-    if (row.key === 'accounts'       && Array.isArray(row.value)) accts         = row.value
-    if (row.key === 'team_members'   && Array.isArray(row.value)) teamMembers   = row.value
-    if (row.key === 'comm_platforms' && Array.isArray(row.value)) commPlatforms = row.value
+    if (row.key === 'accounts'     && Array.isArray(row.value)) accts       = row.value
+    if (row.key === 'team_members' && Array.isArray(row.value)) teamMembers = row.value
   }
 }
 async function saveSetting(key, value) {
@@ -56,13 +54,18 @@ function isUnassigned(j) {
   return j.status === 'unassigned' && !isInactiveType(j)
 }
 
+function isFollowUpNeeded(j) {
+  return !!j.follow_up_needed && !isInactiveType(j)
+}
+
+// Priority: 0=overdue+unassigned, 1=overdue, 2=unassigned, 3=followup, 4=normal, 5=submitted, 10=inactive
 function jobPriority(j) {
-  if (isInactiveType(j))           return 10  // always bottom
-  if (j.status === 'submitted')    return 5
-  if (isOverdue(j) && j.status === 'unassigned') return 0
-  if (isOverdue(j))                return 1
-  if (j.status === 'unassigned')   return 2
-  if (j.follow_up_needed)          return 3
+  if (isInactiveType(j))         return 10
+  if (j.status === 'submitted')  return 5
+  if (isOverdue(j) && isUnassigned(j)) return 0
+  if (isOverdue(j))              return 1
+  if (isUnassigned(j))           return 2
+  if (isFollowUpNeeded(j))       return 3
   return 4
 }
 
@@ -76,8 +79,11 @@ function formatDeadline(d) {
 
 function daysLeft(d) {
   if (!d) return ''
+  if (new Date(d) < new Date()) {
+    const abs = Math.abs(Math.ceil((new Date(d) - new Date()) / 86400000))
+    return `<span class="overdue">${abs === 0 ? 'Just passed' : abs + 'd overdue'}</span>`
+  }
   const diff = Math.ceil((new Date(d) - new Date()) / 86400000)
-  if (new Date(d) < new Date()) return `<span class="overdue">${Math.abs(diff) === 0 ? 'Just passed' : Math.abs(diff) + 'd overdue'}</span>`
   if (diff === 0) return `<span class="due-soon">Due today</span>`
   if (diff <= 2)  return `<span class="due-soon">${diff}d left</span>`
   return `<span class="due-ok">${diff}d left</span>`
@@ -88,8 +94,8 @@ function timeAgo(ts) {
   const diff = Math.floor((new Date() - new Date(ts)) / 60000)
   if (diff < 1)    return 'just now'
   if (diff < 60)   return `${diff}m ago`
-  if (diff < 1440) return `${Math.floor(diff / 60)}h ago`
-  return `${Math.floor(diff / 1440)}d ago`
+  if (diff < 1440) return `${Math.floor(diff/60)}h ago`
+  return `${Math.floor(diff/1440)}d ago`
 }
 
 function contactAge(d) {
@@ -115,19 +121,13 @@ function clientLastContact(clientName) {
   return dates[0] || null
 }
 
-// stale comms: unique clients whose last contact > INACTIVE_DAYS
 function getStaleComms() {
   const seen = new Map()
   for (const c of comms) {
     const key = c.client.toLowerCase()
-    if (!seen.has(key) || (c.last_date && (!seen.get(key).last_date || c.last_date > seen.get(key).last_date))) {
-      seen.set(key, c)
-    }
+    if (!seen.has(key) || (c.last_date && (!seen.get(key).last_date || c.last_date > seen.get(key).last_date))) seen.set(key, c)
   }
-  return [...seen.values()].filter(c => {
-    if (!c.last_date) return false
-    return Math.floor((new Date() - new Date(c.last_date)) / 86400000) > INACTIVE_DAYS
-  })
+  return [...seen.values()].filter(c => c.last_date && Math.floor((new Date() - new Date(c.last_date)) / 86400000) > INACTIVE_DAYS)
 }
 
 function parsePlatforms(raw) {
@@ -150,35 +150,23 @@ function showLoading(id, cols) {
 }
 
 function statusOptions(cur) {
-  return Object.entries(STATUSES).map(([v, s]) =>
-    `<option value="${v}" ${cur === v ? 'selected' : ''}>${s.label}</option>`
-  ).join('')
+  return Object.entries(STATUSES).map(([v,s]) => `<option value="${v}" ${cur===v?'selected':''}>${s.label}</option>`).join('')
 }
 function jobTypeOptions(cur) {
   return `<option value="">— type —</option>` +
-    Object.entries(JOB_TYPES).map(([v, s]) =>
-      `<option value="${v}" ${cur === v ? 'selected' : ''}>${s.label}</option>`
-    ).join('')
+    Object.entries(JOB_TYPES).map(([v,s]) => `<option value="${v}" ${cur===v?'selected':''}>${s.label}</option>`).join('')
 }
 function acctOptions(cur) {
-  return accts.map((a, i) =>
-    `<option value="${i}" ${cur === i ? 'selected' : ''}>${a.name}</option>`
-  ).join('')
+  return accts.map((a,i) => `<option value="${i}" ${cur===i?'selected':''}>${a.name}</option>`).join('')
 }
 function teamOptions(cur) {
   return `<option value="">— unassigned —</option>` +
-    teamMembers.map(m => `<option value="${m}" ${cur === m ? 'selected' : ''}>${m}</option>`).join('')
-}
-function platformOptions(cur) {
-  return commPlatforms.map(p =>
-    `<option value="${p}" ${cur === p ? 'selected' : ''}>${p}</option>`
-  ).join('')
+    teamMembers.map(m => `<option value="${m}" ${cur===m?'selected':''}>${m}</option>`).join('')
 }
 
 // ─── Activity Log ─────────────────────────────────────────────
 async function logActivity(jobId, action) {
-  const { data } = await supabase.from('activity_log')
-    .insert({ job_id: jobId, actor: 'Team', action }).select().single()
+  const { data } = await supabase.from('activity_log').insert({ job_id: jobId, actor: 'Team', action }).select().single()
   if (data) activityLog.unshift(data)
 }
 
@@ -187,14 +175,13 @@ window.showView = function(v) {
   document.querySelectorAll('.view').forEach(el => el.classList.remove('active'))
   document.getElementById('view-' + v)?.classList.add('active')
   document.querySelectorAll('.nav-item').forEach((el, i) => {
-    el.classList.toggle('active', ['today', 'jobs', 'clients', 'comms', 'log', 'settings'][i] === v)
+    el.classList.toggle('active', ['today','jobs','clients','comms','log','settings'][i] === v)
   })
   closeSidebar()
   if (v === 'today') renderToday()
   if (v === 'log')   renderLog()
 }
 
-// ─── Mobile Sidebar ───────────────────────────────────────────
 window.toggleSidebar = function() {
   document.getElementById('sidebar').classList.toggle('open')
   document.getElementById('sidebarOverlay').classList.toggle('open')
@@ -204,7 +191,6 @@ function closeSidebar() {
   document.getElementById('sidebarOverlay')?.classList.remove('open')
 }
 
-// ─── Action Menu ──────────────────────────────────────────────
 window.toggleMenu = function(e, id) {
   e.stopPropagation()
   document.querySelectorAll('.action-menu.open').forEach(m => { if (m.id !== id) m.classList.remove('open') })
@@ -218,10 +204,10 @@ document.addEventListener('click', () => {
 function renderToday() {
   const active     = jobs.filter(j => !isInactiveType(j) && j.status !== 'submitted')
   const overdue    = active.filter(isOverdue)
-  const unassigned = active.filter(j => j.status === 'unassigned')
-  const followUp   = active.filter(j => j.follow_up_needed)
+  const unassigned = active.filter(isUnassigned)
+  const followUp   = active.filter(isFollowUpNeeded)
   const staleComms = getStaleComms()
-  const onTrack    = active.filter(j => !isOverdue(j) && j.status !== 'unassigned' && !j.follow_up_needed)
+  const onTrack    = active.filter(j => !isOverdue(j) && !isUnassigned(j) && !isFollowUpNeeded(j))
   const dueToday   = active.filter(j => j.deadline && j.deadline.startsWith(todayStr()))
   const totalFollowUp = followUp.length + staleComms.length
 
@@ -250,30 +236,33 @@ function renderToday() {
 
   let html = ''
 
+  // Overdue
   if (overdue.length) {
     html += buildAlertSection('🔴 Overdue', 'red', overdue,
-      j => `${STATUSES[j.status]?.label || j.status} · ${accts[j.acct]?.name || ''}${j.assigned ? ' · ' + j.assigned : ''}`,
+      j => `${STATUSES[j.status]?.label||j.status} · ${accts[j.acct]?.name||''}${j.assigned?' · '+j.assigned:''}`,
       j => j.deadline ? formatDeadline(j.deadline) : ''
     )
   }
 
-  if (unassigned.length) {
-    html += buildAlertSection('🟡 Unassigned', 'yellow', unassigned.filter(j => !isOverdue(j)),
-      j => `${JOB_TYPES[j.job_type]?.label || 'No type'} · ${accts[j.acct]?.name || ''}`,
+  // Unassigned (not also overdue)
+  const unassignedOnly = unassigned.filter(j => !isOverdue(j))
+  if (unassignedOnly.length) {
+    html += buildAlertSection('🟡 Unassigned', 'yellow', unassignedOnly,
+      j => `${JOB_TYPES[j.job_type]?.label||'No type'} · ${accts[j.acct]?.name||''}`,
       j => j.deadline ? formatDeadline(j.deadline) : ''
     )
   }
 
-  // Job follow-ups (not mentioning jobs text — just job entries)
-  const jobFollowUp = followUp.filter(j => !isOverdue(j) && j.status !== 'unassigned')
-  if (jobFollowUp.length) {
-    html += buildAlertSection('🟠 Follow-up needed — jobs', 'orange', jobFollowUp,
-      j => `${STATUSES[j.status]?.label || j.status} · ${accts[j.acct]?.name || ''}${j.assigned ? ' · ' + j.assigned : ''}`,
+  // Follow-up jobs (not overdue, not unassigned)
+  const followUpOnly = followUp.filter(j => !isOverdue(j) && !isUnassigned(j))
+  if (followUpOnly.length) {
+    html += buildAlertSection('🟠 Follow-up needed — jobs', 'orange', followUpOnly,
+      j => `${STATUSES[j.status]?.label||j.status} · ${accts[j.acct]?.name||''}${j.assigned?' · '+j.assigned:''}`,
       () => ''
     )
   }
 
-  // Comm follow-ups — contacts only, no job mention
+  // Stale comms
   if (staleComms.length) {
     html += `<div class="attention-section">
       <div class="section-header">
@@ -310,7 +299,8 @@ function buildAlertSection(label, level, list, detailFn, metaFn) {
   for (const j of list) {
     html += `<div class="alert-row alert-${level}" onclick="showView('jobs')">
       <div style="flex:1;min-width:0;">
-        <div class="alert-client">${j.client}${j.product ? ` <span style="font-weight:400;color:var(--text3);font-size:11px;">· ${j.product}</span>` : ''}</div>
+        <div class="alert-client">${j.client}${j.product?` <span style="font-weight:400;color:var(--text3);font-size:11px;">· ${j.product}</span>`:''}
+        </div>
         <div class="alert-detail">${detailFn(j)}</div>
       </div>
       <span class="alert-meta">${metaFn(j)}</span>
@@ -329,7 +319,7 @@ function renderTodayActivity() {
           <div style="flex:1;min-width:0;">
             <span class="activity-actor">${e.actor}</span>
             <span class="activity-action"> ${e.action}</span>
-            ${j ? `<div class="activity-job">${j.client}${j.product ? ' · ' + j.product : ''}</div>` : ''}
+            ${j ? `<div class="activity-job">${j.client}${j.product?' · '+j.product:''}</div>` : ''}
           </div>
           <div class="activity-time">${timeAgo(e.created_at)}</div>
           <button class="activity-remove" onclick="hideActivity('${e.id}')" title="Hide">×</button>
@@ -339,12 +329,10 @@ function renderTodayActivity() {
 }
 
 window.hideActivity = function(id) {
-  hiddenLogIds.add(id)
-  renderTodayActivity()
-  renderLog()
+  hiddenLogIds.add(id); renderTodayActivity(); renderLog()
 }
 
-// ─── Render Sidebar ───────────────────────────────────────────
+// ─── Sidebar ──────────────────────────────────────────────────
 function renderSidebar() {
   const footer = document.getElementById('sidebar-footer')
   if (!footer) return
@@ -355,7 +343,6 @@ function renderSidebar() {
       <span>${a.name} · ${open} open</span>
     </div>`
   }).join('')
-
   const overdueCount    = jobs.filter(j => !isInactiveType(j) && isOverdue(j)).length
   const unassignedCount = jobs.filter(j => isUnassigned(j)).length
   const alertCount      = overdueCount + unassignedCount
@@ -397,24 +384,22 @@ function renderAccounts() {
 function renderTabs() {
   const tabs = [{ label: 'All', val: -1 }, ...accts.map((a, i) => ({ label: a.name, val: i }))]
   document.getElementById('tabBar').innerHTML = tabs.map(t =>
-    `<button class="tab ${activeTab === t.val ? 'active' : ''}" onclick="setTab(${t.val})">${t.label}</button>`
+    `<button class="tab ${activeTab===t.val?'active':''}" onclick="setTab(${t.val})">${t.label}</button>`
   ).join('')
 }
 
 function renderFilterBar() {
   const used  = [...new Set(jobs.map(j => j.status))]
-  const pills = [{ val: 'all', label: 'All' }, ...used.map(s => ({ val: s, label: STATUSES[s]?.label || s }))]
+  const pills = [{ val: 'all', label: 'All' }, ...used.map(s => ({ val: s, label: STATUSES[s]?.label||s }))]
   document.getElementById('filterBar').innerHTML =
     `<span class="filter-label">Filter:</span>` +
-    pills.map(p =>
-      `<button class="fpill ${activeStatus === p.val ? 'active' : ''}" onclick="setFilter('${p.val}')">${p.label}</button>`
-    ).join('')
+    pills.map(p => `<button class="fpill ${activeStatus===p.val?'active':''}" onclick="setFilter('${p.val}')">${p.label}</button>`).join('')
 }
 
 function commBadgesForJob(j) {
   if (isInactiveType(j)) return ''
   let b = ''
-  if (j.follow_up_needed) b += `<span class="comm-badge cb-followup" onclick="toggleFollowUp('${j.id}')">🟠 Follow-up</span>`
+  if (isFollowUpNeeded(j)) b += `<span class="comm-badge cb-followup" onclick="toggleFollowUp('${j.id}')">🟠 Follow-up</span>`
   if (j.waiting_for_reply) b += `<span class="comm-badge cb-waiting" onclick="toggleWaiting('${j.id}')">🟡 Waiting reply</span>`
   const lc = clientLastContact(j.client)
   if (lc) {
@@ -429,6 +414,7 @@ function rowClass(j) {
   const p = jobPriority(j)
   if (p <= 1) return 'row-p0'
   if (p === 2) return 'row-p1'
+  if (p === 3) return 'row-followup'
   return ''
 }
 
@@ -437,34 +423,35 @@ function renderJobs() {
   if (activeStatus !== 'all') filtered = filtered.filter(j => j.status === activeStatus)
   filtered = [...filtered].sort((a, b) => jobPriority(a) - jobPriority(b))
 
-  document.getElementById('resultCount').textContent = filtered.length ? `${filtered.length} job${filtered.length !== 1 ? 's' : ''}` : ''
+  document.getElementById('resultCount').textContent = filtered.length ? `${filtered.length} job${filtered.length!==1?'s':''}` : ''
 
   document.getElementById('jobBody').innerHTML = filtered.length
     ? filtered.map(j => {
         const a = accts[j.acct] || accts[0]
         const typeBadge = j.job_type
-          ? `<span class="platform-pill jtype-${j.job_type}">${JOB_TYPES[j.job_type]?.label || j.job_type}</span>`
+          ? `<span class="jtype-${j.job_type}">${JOB_TYPES[j.job_type]?.label||j.job_type}</span>`
           : '<span style="color:var(--text3);font-size:11px;">—</span>'
-        const assignTag = (j.assigned)
-          ? `<span class="assignee-tag">${j.assigned}</span>`
-          : (!isInactiveType(j) ? `<span class="unassigned-tag">⚠ Unassigned</span>` : '<span style="color:var(--text3);font-size:11px;">—</span>')
+        // Assigned to cell — display only, NO dropdown
+        const assignCell = isInactiveType(j)
+          ? '<span style="color:var(--text3);font-size:11px;">—</span>'
+          : (j.assigned
+              ? `<span class="assignee-tag">${j.assigned}</span>`
+              : `<span class="unassigned-tag">⚠ Unassigned</span>`)
+
         return `<tr class="${rowClass(j)}">
           <td>
             <div class="client-name">${j.client}</div>
-            ${j.product ? `<div class="product-sub">${j.product}</div>` : ''}
+            ${j.product?`<div class="product-sub">${j.product}</div>`:''}
             <div class="job-comms-row">${commBadgesForJob(j)}</div>
           </td>
           <td>${typeBadge}</td>
-          <td>
-            <div style="margin-bottom:4px;">${assignTag}</div>
-            ${!isInactiveType(j) ? `<select class="status-select" style="min-width:110px;" onchange="updateAssigned('${j.id}',this.value)">${teamOptions(j.assigned || '')}</select>` : ''}
-          </td>
+          <td>${assignCell}</td>
           <td><span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;">
             <span style="width:7px;height:7px;border-radius:50%;background:${a.color};box-shadow:0 0 5px ${a.color};flex-shrink:0;"></span>${a.name}</span>
           </td>
-          <td>${j.deadline ? `<span style="font-size:12px;">${formatDeadline(j.deadline)}</span><br>${isInactiveType(j) ? '' : daysLeft(j.deadline)}` : '<span style="color:var(--text3)">—</span>'}</td>
+          <td>${j.deadline?`<span style="font-size:12px;">${formatDeadline(j.deadline)}</span><br>${isInactiveType(j)?'':daysLeft(j.deadline)}`:'<span style="color:var(--text3)">—</span>'}</td>
           <td><select class="status-select" onchange="updateStatus('${j.id}',this.value)">${statusOptions(j.status)}</select></td>
-          <td><span class="note-cell">${j.notes || '<span style="color:var(--text3)">—</span>'}</span></td>
+          <td><span class="note-cell">${j.notes||'<span style="color:var(--text3)">—</span>'}</span></td>
           <td>
             <div class="action-menu-wrap">
               <button class="btn-action" onclick="toggleMenu(event,'jmenu-${j.id}')">•••</button>
@@ -484,13 +471,12 @@ function renderJobs() {
 window.setTab    = v => { activeTab    = v; renderTabs();      renderJobs() }
 window.setFilter = v => { activeStatus = v; renderFilterBar(); renderJobs() }
 
-// ─── Render Clients (read-only, no add form) ──────────────────
+// ─── Render Clients ───────────────────────────────────────────
 function renderClients() {
   document.getElementById('clientBody').innerHTML = clients.length
     ? clients.map(c => {
         const a  = accts[c.acct] || accts[0]
         const lc = clientLastContact(c.name)
-        const platforms = parsePlatforms(c.platform)
         return `<tr>
           <td><div style="display:flex;align-items:center;gap:10px;">
             <div class="avatar">${initials(c.name)}</div>
@@ -499,10 +485,10 @@ function renderClients() {
           <td><span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;">
             <span style="width:7px;height:7px;border-radius:50%;background:${a.color};flex-shrink:0;"></span>${a.name}</span>
           </td>
-          <td style="color:var(--text2);font-size:12px;max-width:180px;">${c.prefs || '—'}</td>
+          <td style="color:var(--text2);font-size:12px;max-width:180px;">${c.prefs||'—'}</td>
           <td>
-            <div style="font-size:12px;color:var(--text2);">${c.last_job || '—'}</div>
-            ${lc ? `<div style="margin-top:3px;">${contactStatus(lc)}</div>` : ''}
+            <div style="font-size:12px;color:var(--text2);">${c.last_job||'—'}</div>
+            ${lc?`<div style="margin-top:3px;">${contactStatus(lc)}</div>`:''}
           </td>
           <td>
             <div class="action-menu-wrap">
@@ -518,7 +504,7 @@ function renderClients() {
     : `<tr><td colspan="5"><div class="empty">Clients are added automatically when you add a job.</div></td></tr>`
 }
 
-// ─── Render Comms (no add form, multi-platform per row) ───────
+// ─── Render Comms ─────────────────────────────────────────────
 function renderComms() {
   const sorted = [...comms].sort((a, b) => {
     if (!a.last_date) return 1; if (!b.last_date) return -1
@@ -526,7 +512,6 @@ function renderComms() {
   })
   document.getElementById('commsBody').innerHTML = sorted.length
     ? sorted.map(c => {
-        // platforms stored as JSON array or comma string
         let platforms = parsePlatforms(c.platforms)
         if (!platforms.length && c.platform) platforms = [c.platform]
         const pillsHtml = platforms.map(p => `<span class="platform-pill p-${p.replace(/\s/g,'')}">${p}</span>`).join(' ')
@@ -535,8 +520,8 @@ function renderComms() {
             <div class="avatar">${initials(c.client)}</div>
             <span class="client-name">${c.client}</span>
           </div></td>
-          <td>${pillsHtml || '—'}</td>
-          <td style="color:var(--text2);font-size:12px;">${c.handle || '—'}</td>
+          <td>${pillsHtml||'—'}</td>
+          <td style="color:var(--text2);font-size:12px;">${c.handle||'—'}</td>
           <td><div style="display:flex;align-items:center;gap:8px;">${contactAge(c.last_date)}
             <button class="btn-today" onclick="markToday('${c.id}')">mark today</button>
           </div></td>
@@ -568,7 +553,7 @@ function renderLog() {
       <div style="flex:1;min-width:0;">
         <span class="activity-actor">${e.actor}</span>
         <span class="activity-action"> ${e.action}</span>
-        ${j ? `<div class="activity-job">${j.client}${j.product ? ' · ' + j.product : ''}</div>` : ''}
+        ${j?`<div class="activity-job">${j.client}${j.product?' · '+j.product:''}</div>`:''}
       </div>
       <div class="activity-time">${timeAgo(e.created_at)}</div>
       <button class="activity-remove" onclick="hideActivity('${e.id}')" title="Hide">×</button>
@@ -584,17 +569,20 @@ function renderSettings() {
       ).join('')
     : '<span style="color:var(--text3);font-size:13px;">No team members yet.</span>'
 
+  // Accounts with action menu instead of bare remove button
   document.getElementById('acctList').innerHTML = accts.map((a, i) =>
     `<div class="acct-manage-row">
       <span style="width:12px;height:12px;border-radius:50%;background:${a.color};box-shadow:0 0 6px ${a.color};flex-shrink:0;display:inline-block;"></span>
       <span style="flex:1;font-weight:600;">${a.name}</span>
-      <span style="font-size:12px;color:var(--text3);">${jobs.filter(j => j.acct === i).length} jobs</span>
-      ${accts.length > 1 ? `<button class="btn-danger-confirm" onclick="confirmRemoveAcct(${i},'${a.name.replace(/'/g,"\\'")}')">Remove</button>` : ''}
+      <span style="font-size:12px;color:var(--text3);">${jobs.filter(j=>j.acct===i).length} jobs</span>
+      ${accts.length > 1 ? `
+        <div class="action-menu-wrap">
+          <button class="btn-action" onclick="toggleMenu(event,'amenu-${i}')">•••</button>
+          <div class="action-menu" id="amenu-${i}">
+            <div class="action-item action-item-danger" onclick="confirmRemoveAcct(${i},'${a.name.replace(/'/g,"\\'")}')">🗑 Remove account</div>
+          </div>
+        </div>` : ''}
     </div>`
-  ).join('')
-
-  document.getElementById('platformChips').innerHTML = commPlatforms.map((p, i) =>
-    `<span class="chip chip-purple">${p}<button class="chip-remove" onclick="removePlatform(${i})">×</button></span>`
   ).join('')
 }
 
@@ -618,7 +606,7 @@ window.confirmRemoveAcct = function(i, name) {
   renderAll(); toast('Account removed')
 }
 window.confirmRemoveClient = function(id, name) {
-  if (!confirm(`Delete client "${name}"?\n\nThis will also remove their Communications entries.\n\nCannot be undone.`)) return
+  if (!confirm(`Delete client "${name}"?\n\nAlso removes their Communications entries.\nCannot be undone.`)) return
   removeClientById(id, name)
 }
 window.confirmRemoveComm = function(id) {
@@ -628,29 +616,34 @@ window.confirmRemoveComm = function(id) {
 
 // ─── Add Job Modal ────────────────────────────────────────────
 window.openAddJob = function() {
-  // Populate selects fresh
   document.getElementById('aj-assigned').innerHTML = teamOptions('')
   document.getElementById('aj-acct').innerHTML     = acctOptions(0)
   document.getElementById('aj-status').innerHTML   = statusOptions('unassigned')
   document.getElementById('aj-jobtype').innerHTML  = jobTypeOptions('')
-  // Clear fields
   ;['aj-client','aj-product','aj-notes'].forEach(id => { document.getElementById(id).value = '' })
   document.getElementById('aj-deadline').value = ''
   document.getElementById('addJobModal').style.display = 'flex'
 }
 window.closeAddJob = function() { document.getElementById('addJobModal').style.display = 'none' }
 window.saveAddJob  = async function() {
-  const client = document.getElementById('aj-client').value.trim()
+  const client  = document.getElementById('aj-client').value.trim()
   if (!client) { toast('Please enter a client name', 'error'); return }
-  const acctIdx = parseInt(document.getElementById('aj-acct').value)
-  const dlRaw   = document.getElementById('aj-deadline').value
+  const acctIdx  = parseInt(document.getElementById('aj-acct').value)
+  const dlRaw    = document.getElementById('aj-deadline').value
+  const assigned = document.getElementById('aj-assigned').value || null
+  let   status   = document.getElementById('aj-status').value
+
+  // Auto-logic: if assigned someone, force in progress; if no assigned, force unassigned
+  if (assigned && status === 'unassigned') status = 'inprogress'
+  if (!assigned && status === 'inprogress') status = 'unassigned'
+
   const row = {
     client,
     product:         document.getElementById('aj-product').value.trim() || null,
-    assigned:        document.getElementById('aj-assigned').value || null,
+    assigned,
     acct:            acctIdx,
     deadline:        dlRaw ? new Date(dlRaw).toISOString() : null,
-    status:          document.getElementById('aj-status').value,
+    status,
     job_type:        document.getElementById('aj-jobtype').value || null,
     notes:           document.getElementById('aj-notes').value.trim() || null,
     last_updated_at: nowStr(),
@@ -660,28 +653,38 @@ window.saveAddJob  = async function() {
   jobs.push(data)
   await logActivity(data.id, 'job created')
 
-  // Auto-add to clients if not exists
   const existsC = clients.some(c => c.name.toLowerCase() === client.toLowerCase())
   if (!existsC) {
-    const { data: cd } = await supabase.from('clients')
-      .insert({ name: client, acct: acctIdx, platform: '[]', prefs: null, last_job: row.product || null })
-      .select().single()
+    const { data: cd } = await supabase.from('clients').insert({ name: client, acct: acctIdx, platform: '[]', prefs: null, last_job: row.product||null }).select().single()
     if (cd) clients.push(cd)
   }
-
-  // Auto-add to comms if not exists
   const existsM = comms.some(c => c.client.toLowerCase() === client.toLowerCase())
   if (!existsM) {
-    const { data: md } = await supabase.from('comms')
-      .insert({ client, platform: commPlatforms[0], platforms: JSON.stringify([commPlatforms[0]]), handle: null, last_date: null })
-      .select().single()
+    const { data: md } = await supabase.from('comms').insert({ client, platform: 'WhatsApp', platforms: JSON.stringify(['WhatsApp']), handle: null, last_date: null }).select().single()
     if (md) comms.push(md)
   }
-
   closeAddJob(); renderAll(); toast('Job added ✓')
 }
 
-// ─── Communication Tracking ───────────────────────────────────
+// ─── Status Update (with auto-sync of assigned/unassigned) ────
+window.updateStatus = async function(id, status) {
+  const j = jobs.find(x => x.id === id)
+  if (!j) return
+  const updates = { status, last_updated_at: nowStr() }
+
+  // If set to unassigned → clear assigned person
+  if (status === 'unassigned') {
+    updates.assigned = null
+  }
+  // If was unassigned and now set to inprogress/submitted — keep assigned as is
+
+  await supabase.from('jobs').update(updates).eq('id', id)
+  jobs = jobs.map(x => x.id === id ? { ...x, ...updates } : x)
+  renderMetrics(); renderAccounts(); renderFilterBar(); renderJobs(); renderSidebar(); renderToday()
+  toast('Status updated ✓')
+}
+
+// ─── Comm Tracking ────────────────────────────────────────────
 window.toggleWaiting = async function(id) {
   const j = jobs.find(x => x.id === id); if (!j) return
   const val = !j.waiting_for_reply
@@ -703,15 +706,15 @@ window.openCommTracking = function(id) {
   document.getElementById('ct-id').value          = id
   document.getElementById('ct-waiting').checked   = !!j.waiting_for_reply
   document.getElementById('ct-followup').checked  = !!j.follow_up_needed
-  document.getElementById('ct-lastmsg').value     = j.last_message_at ? j.last_message_at.slice(0, 16) : ''
-  document.getElementById('ct-title').textContent = `${j.client}${j.product ? ' · ' + j.product : ''}`
+  document.getElementById('ct-lastmsg').value     = j.last_message_at ? j.last_message_at.slice(0,16) : ''
+  document.getElementById('ct-title').textContent = `${j.client}${j.product?' · '+j.product:''}`
   document.getElementById('commTrackModal').style.display = 'flex'
 }
 window.closeCommTracking = function() { document.getElementById('commTrackModal').style.display = 'none' }
 window.saveCommTracking  = async function() {
-  const id      = document.getElementById('ct-id').value
+  const id          = document.getElementById('ct-id').value
   const wasFollowUp = jobs.find(j => j.id === id)?.follow_up_needed
-  const updates = {
+  const updates     = {
     waiting_for_reply: document.getElementById('ct-waiting').checked,
     follow_up_needed:  document.getElementById('ct-followup').checked,
     last_message_at:   document.getElementById('ct-lastmsg').value ? new Date(document.getElementById('ct-lastmsg').value).toISOString() : null,
@@ -720,8 +723,7 @@ window.saveCommTracking  = async function() {
   await supabase.from('jobs').update(updates).eq('id', id)
   jobs = jobs.map(j => j.id === id ? { ...j, ...updates } : j)
   if (wasFollowUp && !updates.follow_up_needed) await logActivity(id, 'follow-up completed')
-
-  // Sync last_message_at to comms
+  // Sync last message time to comms
   const j = jobs.find(x => x.id === id)
   if (j && updates.last_message_at) {
     const matchComm = comms.find(c => c.client.toLowerCase() === j.client.toLowerCase())
@@ -734,14 +736,14 @@ window.saveCommTracking  = async function() {
   closeCommTracking(); renderAll(); toast('Communication tracking updated ✓')
 }
 
-// ─── Job Log Modal ────────────────────────────────────────────
+// ─── Job Log ──────────────────────────────────────────────────
 window.openJobLog = async function(id) {
   document.querySelectorAll('.action-menu.open').forEach(m => m.classList.remove('open'))
   const j = jobs.find(x => x.id === id)
-  document.getElementById('jlog-title').textContent = j ? `${j.client}${j.product ? ' · ' + j.product : ''}` : ''
+  document.getElementById('jlog-title').textContent = j ? `${j.client}${j.product?' · '+j.product:''}` : ''
   const { data } = await supabase.from('activity_log').select('*').eq('job_id', id).order('created_at', { ascending: false })
-  document.getElementById('jlog-feed').innerHTML = (data || []).length
-    ? (data || []).map(e => `<div class="activity-entry">
+  document.getElementById('jlog-feed').innerHTML = (data||[]).length
+    ? (data||[]).map(e => `<div class="activity-entry">
         <div class="activity-dot"></div>
         <div style="flex:1;"><span class="activity-actor">${e.actor}</span> <span class="activity-action">${e.action}</span></div>
         <div class="activity-time">${timeAgo(e.created_at)}</div>
@@ -766,50 +768,57 @@ window.addJobNote  = async function() {
 window.openEditJob = function(id) {
   document.querySelectorAll('.action-menu.open').forEach(m => m.classList.remove('open'))
   const j = jobs.find(x => x.id === id); if (!j) return
-  document.getElementById('ej-id').value              = j.id
-  document.getElementById('ej-client').value          = j.client || ''
-  document.getElementById('ej-product').value         = j.product || ''
-  document.getElementById('ej-assigned').innerHTML    = teamOptions(j.assigned || '')
-  document.getElementById('ej-acct').innerHTML        = acctOptions(j.acct)
-  document.getElementById('ej-deadline').value        = j.deadline ? j.deadline.slice(0, 16) : ''
-  document.getElementById('ej-status').innerHTML      = statusOptions(j.status)
-  document.getElementById('ej-jobtype').innerHTML     = jobTypeOptions(j.job_type || '')
-  document.getElementById('ej-notes').value           = j.notes || ''
+  document.getElementById('ej-id').value             = j.id
+  document.getElementById('ej-client').value         = j.client || ''
+  document.getElementById('ej-product').value        = j.product || ''
+  document.getElementById('ej-assigned').innerHTML   = teamOptions(j.assigned || '')
+  document.getElementById('ej-acct').innerHTML       = acctOptions(j.acct)
+  document.getElementById('ej-deadline').value       = j.deadline ? j.deadline.slice(0,16) : ''
+  document.getElementById('ej-status').innerHTML     = statusOptions(j.status)
+  document.getElementById('ej-jobtype').innerHTML    = jobTypeOptions(j.job_type || '')
+  document.getElementById('ej-notes').value          = j.notes || ''
   document.getElementById('editJobModal').style.display = 'flex'
 }
 window.closeEditJob = function() { document.getElementById('editJobModal').style.display = 'none' }
 window.saveEditJob  = async function() {
-  const id       = document.getElementById('ej-id').value
-  const dlRaw    = document.getElementById('ej-deadline').value
-  const wasUnassigned = jobs.find(j => j.id === id)?.status === 'unassigned'
-  const newAssigned   = document.getElementById('ej-assigned').value
-  const updates  = {
+  const id            = document.getElementById('ej-id').value
+  const dlRaw         = document.getElementById('ej-deadline').value
+  const prevJob       = jobs.find(j => j.id === id)
+  const wasUnassigned = prevJob?.status === 'unassigned'
+  const assigned      = document.getElementById('ej-assigned').value || null
+  let   status        = document.getElementById('ej-status').value
+
+  // Auto-sync: assigned → inprogress, unassigned → status becomes unassigned
+  if (assigned && status === 'unassigned') status = 'inprogress'
+  if (!assigned && status === 'inprogress') status = 'unassigned'
+
+  const updates = {
     client:          document.getElementById('ej-client').value.trim(),
     product:         document.getElementById('ej-product').value.trim() || null,
-    assigned:        newAssigned || null,
+    assigned,
     acct:            parseInt(document.getElementById('ej-acct').value),
     deadline:        dlRaw ? new Date(dlRaw).toISOString() : null,
-    status:          document.getElementById('ej-status').value,
+    status,
     job_type:        document.getElementById('ej-jobtype').value || null,
     notes:           document.getElementById('ej-notes').value.trim() || null,
     last_updated_at: nowStr(),
   }
   if (!updates.client) { toast('Client name required', 'error'); return }
   await supabase.from('jobs').update(updates).eq('id', id)
-  if (wasUnassigned && newAssigned) await logActivity(id, `assigned to ${newAssigned}`)
+  if (wasUnassigned && assigned) await logActivity(id, `assigned to ${assigned}`)
   jobs = jobs.map(j => j.id === id ? { ...j, ...updates } : j)
   closeEditJob(); renderAll(); toast('Job updated ✓')
 }
 
-// ─── Edit Client (no platform field) ─────────────────────────
+// ─── Edit Client ──────────────────────────────────────────────
 window.openEditClient = function(id) {
   document.querySelectorAll('.action-menu.open').forEach(m => m.classList.remove('open'))
   const c = clients.find(x => x.id === id); if (!c) return
-  document.getElementById('ec-id').value               = c.id
-  document.getElementById('ec-name').value             = c.name || ''
-  document.getElementById('ec-acct').innerHTML         = acctOptions(c.acct)
-  document.getElementById('ec-prefs').value            = c.prefs || ''
-  document.getElementById('ec-lastjob').value          = c.last_job || ''
+  document.getElementById('ec-id').value              = c.id
+  document.getElementById('ec-name').value            = c.name || ''
+  document.getElementById('ec-acct').innerHTML        = acctOptions(c.acct)
+  document.getElementById('ec-prefs').value           = c.prefs || ''
+  document.getElementById('ec-lastjob').value         = c.last_job || ''
   document.getElementById('editClientModal').style.display = 'flex'
 }
 window.closeEditClient = function() { document.getElementById('editClientModal').style.display = 'none' }
@@ -827,15 +836,14 @@ window.saveEditClient  = async function() {
   closeEditClient(); renderClients(); renderJobs(); toast('Client updated ✓')
 }
 
-// ─── Edit Comm (multi-platform) ───────────────────────────────
+// ─── Edit Comm ────────────────────────────────────────────────
 window.openEditComm = function(id) {
   document.querySelectorAll('.action-menu.open').forEach(m => m.classList.remove('open'))
   const c = comms.find(x => x.id === id); if (!c) return
-  document.getElementById('em-id').value    = c.id
+  document.getElementById('em-id').value     = c.id
   document.getElementById('em-client').value = c.client || ''
   document.getElementById('em-handle').value = c.handle || ''
   document.getElementById('em-date').value   = c.last_date || ''
-  // Parse platforms
   let platforms = parsePlatforms(c.platforms)
   if (!platforms.length && c.platform) platforms = [c.platform]
   renderPlatformMulti('em-platforms', platforms)
@@ -847,7 +855,7 @@ window.saveEditComm  = async function() {
   const platforms = getPlatformMultiValues('em-platforms')
   const updates   = {
     client:    document.getElementById('em-client').value.trim(),
-    platform:  platforms[0] || commPlatforms[0],
+    platform:  platforms[0] || 'WhatsApp',
     platforms: JSON.stringify(platforms),
     handle:    document.getElementById('em-handle').value.trim() || null,
     last_date: document.getElementById('em-date').value || null,
@@ -860,21 +868,18 @@ window.saveEditComm  = async function() {
 
 // ─── Multi-platform Widget ────────────────────────────────────
 function renderPlatformMulti(containerId, values) {
-  const el = document.getElementById(containerId)
-  if (!el) return
+  const el = document.getElementById(containerId); if (!el) return
   el._values = [...values]
   el.innerHTML = values.map((v, i) =>
     `<span class="pm-chip">${v}<button onclick="removePlatformChip('${containerId}',${i})">×</button></span>`
-  ).join('') +
-  `<input class="pm-add-input" placeholder="Add platform + Enter" onkeydown="onPlatformInputKey(event,'${containerId}')" />`
+  ).join('') + `<input class="pm-add-input" placeholder="Add platform + Enter" onkeydown="onPlatformInputKey(event,'${containerId}')" />`
 }
 function getPlatformMultiValues(containerId) {
   return document.getElementById(containerId)?._values || []
 }
 window.removePlatformChip = function(containerId, i) {
   const el = document.getElementById(containerId); if (!el) return
-  el._values.splice(i, 1)
-  renderPlatformMulti(containerId, el._values)
+  el._values.splice(i, 1); renderPlatformMulti(containerId, el._values)
 }
 window.onPlatformInputKey = function(e, containerId) {
   if (e.key !== 'Enter' && e.key !== ',') return
@@ -899,7 +904,7 @@ window.openAddAcct    = function() { document.getElementById('acctModal').style.
 window.closeAcctModal = function() { document.getElementById('acctModal').style.display = 'none' }
 function renderSwatches() {
   document.getElementById('colorSwatches').innerHTML = ACCT_COLORS.map(c =>
-    `<div class="swatch ${c === selectedAcctColor ? 'selected' : ''}" style="background:${c};box-shadow:0 0 6px ${c}" onclick="selectColor('${c}')"></div>`
+    `<div class="swatch ${c===selectedAcctColor?'selected':''}" style="background:${c};box-shadow:0 0 6px ${c}" onclick="selectColor('${c}')"></div>`
   ).join('')
 }
 window.selectColor = function(c) { selectedAcctColor = c; renderSwatches() }
@@ -911,67 +916,35 @@ window.saveNewAcct = async function() {
   await saveSetting('accounts', accts)
   closeAcctModal(); renderAll(); toast(`"${name}" added ✓`)
 }
-window.addPlatform = async function() {
-  const input = document.getElementById('newPlatformInput')
-  const name  = input.value.trim()
-  if (!name) return
-  if (commPlatforms.includes(name)) { toast('Already exists', 'error'); return }
-  commPlatforms.push(name); input.value = ''
-  await saveSetting('comm_platforms', commPlatforms)
-  renderSettings(); toast(`${name} added ✓`)
-}
-window.removePlatform = async function(i) {
-  if (commPlatforms.length <= 1) { toast('Need at least one platform', 'error'); return }
-  commPlatforms.splice(i, 1)
-  await saveSetting('comm_platforms', commPlatforms)
-  renderSettings(); toast('Removed')
-}
 
 // ─── Job Actions ──────────────────────────────────────────────
-window.updateStatus = async function(id, status) {
-  await supabase.from('jobs').update({ status, last_updated_at: nowStr() }).eq('id', id)
-  jobs = jobs.map(j => j.id === id ? { ...j, status, last_updated_at: nowStr() } : j)
-  renderMetrics(); renderAccounts(); renderFilterBar(); renderJobs(); renderSidebar(); renderToday()
-  toast('Status updated ✓')
-}
-window.updateAssigned = async function(id, assigned) {
-  const wasUnassigned = jobs.find(j => j.id === id)?.status === 'unassigned'
-  const updates = { assigned: assigned || null, last_updated_at: nowStr() }
-  if (assigned && wasUnassigned) updates.status = 'inprogress'
-  await supabase.from('jobs').update(updates).eq('id', id)
-  if (assigned && wasUnassigned) await logActivity(id, `assigned to ${assigned}`)
-  jobs = jobs.map(j => j.id === id ? { ...j, ...updates } : j)
-  renderJobs(); renderSidebar(); renderToday(); toast('Assigned updated ✓')
-}
 window.removeJob = async function(id) {
-  if (!confirm('Delete this job?\n\nIf this is the only job for this client, they will also be removed from Client directory and Communications.\n\nCannot be undone.')) return
+  if (!confirm('Delete this job?\n\nIf this is the only job for this client, they will also be removed from Clients and Communications.\n\nCannot be undone.')) return
   const j = jobs.find(x => x.id === id)
   await supabase.from('jobs').delete().eq('id', id)
   jobs = jobs.filter(x => x.id !== id)
   if (j) {
     const stillHasJobs = jobs.some(x => x.client.toLowerCase() === j.client.toLowerCase())
     if (!stillHasJobs) {
-      const clientMatch = clients.find(c => c.name.toLowerCase() === j.client.toLowerCase())
-      if (clientMatch) { await supabase.from('clients').delete().eq('id', clientMatch.id); clients = clients.filter(c => c.id !== clientMatch.id) }
-      const matchingComms = comms.filter(c => c.client.toLowerCase() === j.client.toLowerCase())
-      for (const mc of matchingComms) await supabase.from('comms').delete().eq('id', mc.id)
+      const cm = clients.find(c => c.name.toLowerCase() === j.client.toLowerCase())
+      if (cm) { await supabase.from('clients').delete().eq('id', cm.id); clients = clients.filter(c => c.id !== cm.id) }
+      const mc = comms.filter(c => c.client.toLowerCase() === j.client.toLowerCase())
+      for (const x of mc) await supabase.from('comms').delete().eq('id', x.id)
       comms = comms.filter(c => c.client.toLowerCase() !== j.client.toLowerCase())
     }
   }
   renderAll(); toast('Job deleted')
 }
 
-// ─── Client Actions ───────────────────────────────────────────
+// ─── Client/Comm Actions ──────────────────────────────────────
 async function removeClientById(id, name) {
   await supabase.from('clients').delete().eq('id', id)
   clients = clients.filter(c => c.id !== id)
-  const matching = comms.filter(c => c.client.toLowerCase() === (name || '').toLowerCase())
-  for (const mc of matching) await supabase.from('comms').delete().eq('id', mc.id)
-  comms = comms.filter(c => c.client.toLowerCase() !== (name || '').toLowerCase())
+  const mc = comms.filter(c => c.client.toLowerCase() === (name||'').toLowerCase())
+  for (const x of mc) await supabase.from('comms').delete().eq('id', x.id)
+  comms = comms.filter(c => c.client.toLowerCase() !== (name||'').toLowerCase())
   renderClients(); renderComms(); renderJobs(); toast('Client deleted')
 }
-
-// ─── Comm Actions ─────────────────────────────────────────────
 window.markToday = async function(id) {
   await supabase.from('comms').update({ last_date: todayStr() }).eq('id', id)
   comms = comms.map(c => c.id === id ? { ...c, last_date: todayStr() } : c)
@@ -1043,7 +1016,7 @@ function mount() {
     <!-- JOBS -->
     <div class="view" id="view-jobs">
       <div class="page-header">
-        <div><div class="page-title">Jobs</div><div class="page-sub">Unassigned and overdue jobs float to the top</div></div>
+        <div><div class="page-title">Jobs</div><div class="page-sub">Unassigned and overdue float to the top</div></div>
         <button class="btn btn-primary" onclick="openAddJob()">+ Add job</button>
       </div>
       <div class="metrics" id="metrics"></div>
@@ -1065,7 +1038,7 @@ function mount() {
 
     <!-- CLIENTS -->
     <div class="view" id="view-clients">
-      <div class="page-header"><div><div class="page-title">Client directory</div><div class="page-sub">Auto-managed — clients added/removed via Jobs</div></div></div>
+      <div class="page-header"><div><div class="page-title">Client directory</div><div class="page-sub">Auto-managed — added and removed via Jobs</div></div></div>
       <div class="card">
         <div class="table-wrap">
           <table>
@@ -1078,7 +1051,7 @@ function mount() {
 
     <!-- COMMS -->
     <div class="view" id="view-comms">
-      <div class="page-header"><div><div class="page-title">Communications</div><div class="page-sub">Auto-managed — contacts added/removed via Jobs</div></div></div>
+      <div class="page-header"><div><div class="page-title">Communications</div><div class="page-sub">Auto-managed — updates reflect in Jobs and Today</div></div></div>
       <div class="card">
         <div class="table-wrap">
           <table>
@@ -1091,7 +1064,7 @@ function mount() {
 
     <!-- ACTIVITY LOG -->
     <div class="view" id="view-log">
-      <div class="page-header"><div><div class="page-title">Activity log</div><div class="page-sub">Key events — job created, assigned, follow-up done</div></div></div>
+      <div class="page-header"><div><div class="page-title">Activity log</div><div class="page-sub">Job created, assigned, follow-up done</div></div></div>
       <div class="card"><div style="padding:6px 14px;" class="activity-feed" id="logFeed"></div></div>
     </div>
 
@@ -1101,27 +1074,18 @@ function mount() {
       <div class="card" style="padding:22px;">
         <div style="margin-bottom:26px;">
           <div class="card-title" style="margin-bottom:6px;">Team members</div>
-          <div style="font-size:13px;color:var(--text2);margin-bottom:10px;">Appear in "Assigned to". Removing requires confirmation.</div>
+          <div style="font-size:13px;color:var(--text2);margin-bottom:10px;">Appear in "Assigned to" when adding or editing a job.</div>
           <div class="chip-list" id="teamChips"></div>
           <div style="display:flex;gap:8px;margin-top:10px;">
             <input type="text" id="newMemberInput" placeholder="Add name" style="max-width:220px;" onkeydown="if(event.key==='Enter')addMember()" />
             <button class="btn btn-primary" onclick="addMember()">+ Add</button>
           </div>
         </div>
-        <div style="border-top:1px solid var(--border);padding-top:22px;margin-bottom:26px;">
+        <div style="border-top:1px solid var(--border);padding-top:22px;">
           <div class="card-title" style="margin-bottom:6px;">Upwork accounts</div>
-          <div style="font-size:13px;color:var(--text2);margin-bottom:10px;">Removing an account with jobs requires typing its name.</div>
+          <div style="font-size:13px;color:var(--text2);margin-bottom:10px;">Click ••• to remove. Accounts with jobs require typing the name to confirm.</div>
           <div id="acctList"></div>
           <button class="btn btn-primary" style="margin-top:10px;" onclick="openAddAcct()">+ Add account</button>
-        </div>
-        <div style="border-top:1px solid var(--border);padding-top:22px;">
-          <div class="card-title" style="margin-bottom:6px;">Communication platforms</div>
-          <div style="font-size:13px;color:var(--text2);margin-bottom:10px;">Available in the Comms edit menu for each contact.</div>
-          <div class="chip-list" id="platformChips"></div>
-          <div style="display:flex;gap:8px;margin-top:10px;">
-            <input type="text" id="newPlatformInput" placeholder="e.g. Telegram" style="max-width:220px;" onkeydown="if(event.key==='Enter')addPlatform()" />
-            <button class="btn btn-primary" onclick="addPlatform()">+ Add</button>
-          </div>
         </div>
       </div>
     </div>
@@ -1173,13 +1137,13 @@ function mount() {
     <div style="display:flex;flex-direction:column;gap:12px;">
       <label style="display:flex;align-items:center;gap:10px;cursor:pointer;">
         <input type="checkbox" id="ct-waiting" style="width:16px;height:16px;flex:none;" />
-        <div><div style="font-weight:600;font-size:13px;">Waiting for client reply</div><div style="font-size:12px;color:var(--text2);">Shows yellow badge on job</div></div>
+        <div><div style="font-weight:600;font-size:13px;">Waiting for client reply</div><div style="font-size:12px;color:var(--text2);">Shows yellow badge on job row</div></div>
       </label>
       <label style="display:flex;align-items:center;gap:10px;cursor:pointer;">
         <input type="checkbox" id="ct-followup" style="width:16px;height:16px;flex:none;" />
-        <div><div style="font-weight:600;font-size:13px;">Follow-up needed</div><div style="font-size:12px;color:var(--text2);">Counted in Today overview follow-up box</div></div>
+        <div><div style="font-weight:600;font-size:13px;">Follow-up needed</div><div style="font-size:12px;color:var(--text2);">Shows orange badge + counted in Today overview + alert listed</div></div>
       </label>
-      <div class="field-group"><div class="field-label">Last message time (syncs to Communications tab)</div><input type="datetime-local" id="ct-lastmsg" /></div>
+      <div class="field-group"><div class="field-label">Last message time (syncs to Communications)</div><input type="datetime-local" id="ct-lastmsg" /></div>
     </div>
     <div class="modal-actions">
       <button class="btn btn-ghost" onclick="closeCommTracking()">Cancel</button>
