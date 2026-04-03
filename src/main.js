@@ -21,8 +21,9 @@ const JOB_TYPES = {
 // ─── State ────────────────────────────────────────────────────
 let jobs = [], clients = [], comms = [], activityLog = []
 let clientNotes = [], templates = []
+let attendance = []  // { id, member, date, check_in }
 let hiddenLogIds = new Set()
-let scratchpads  = {}          // { 'Hamza': 'text...', ... }
+let scratchpads  = {}
 let accts        = [{ name: 'Hamza', color: '#7c5cfc' }, { name: 'Faraz', color: '#22e87a' }, { name: 'Irfan', color: '#ffaa20' }]
 let teamMembers  = []
 let inactivityDays   = INACTIVE_DAYS
@@ -32,6 +33,9 @@ let teamEditMode      = false
 let activeTab = -1, activeStatus = 'all'
 let selectedMemberForHistory = null
 let isLight = false
+let teamSubView = 'list'  // 'list' | 'performance' | 'attendance'
+let perfDateStart = '', perfDateEnd = ''
+let attDateStart = '', attDateEnd = ''
 
 // ─── Settings Sync ────────────────────────────────────────────
 async function loadSettings() {
@@ -211,7 +215,6 @@ window.showView = function(v) {
   if (v === 'today')  renderToday()
   if (v === 'log')    renderLog()
   if (v === 'team')   renderTeam()
-  if (v === 'notes')  renderNotesView()
 }
 
 window.toggleSidebar = function() {
@@ -234,7 +237,6 @@ document.addEventListener('click', () => {
 
 // ─── TODAY OVERVIEW ───────────────────────────────────────────
 function renderToday() {
-  // Auto-flag inactive jobs
   for (const j of jobs) {
     if (isAutoInactive(j) && !j.follow_up_needed && !isInactiveType(j) && j.status !== 'submitted') {
       supabase.from('jobs').update({ follow_up_needed: true, last_updated_at: nowStr() }).eq('id', j.id)
@@ -294,7 +296,6 @@ function renderToday() {
     () => ''
   )
 
-  // Scheduled reminders due today
   const remindersOnly = reminders.filter(j => !isFollowUp(j) && !isOverdue(j) && !isUnassigned(j))
   if (remindersOnly.length) html += buildAlertSection('🔵 Follow-up reminders due', 'blue', remindersOnly,
     j => `${STATUSES[j.status]?.label||j.status} · ${accts[j.acct]?.name||''}${j.assigned?' · '+j.assigned:''}`,
@@ -410,186 +411,330 @@ function renderAccounts() {
 }
 
 // ─── TEAM VIEW ────────────────────────────────────────────────
+function memberHasJob(name) {
+  return jobs.some(j => j.assigned === name && j.status !== 'submitted' && !isInactiveType(j))
+}
+
 function renderTeam() {
   if (!teamMembers.length) {
-    document.getElementById('teamGrid').innerHTML = `<div class="empty">No team members yet. Add them in Settings.</div>`
-    document.getElementById('teamMemberHistory').style.display = 'none'
+    document.getElementById('teamContent').innerHTML = `<div class="empty">No team members yet. Add them in Settings.</div>`
     return
   }
-  const month = thisMonth()
-  const maxActive = Math.max(1, ...teamMembers.map(m => jobs.filter(j => j.assigned === m && j.status !== 'submitted' && !isInactiveType(j)).length))
+  renderTeamSubNav()
+  if (teamSubView === 'list') renderTeamList()
+  else if (teamSubView === 'performance') renderTeamPerformance()
+  else if (teamSubView === 'attendance') renderTeamAttendance()
+}
 
-  document.getElementById('teamGrid').innerHTML = teamMembers.map(m => {
-    const allJobs      = jobs.filter(j => j.assigned === m)
-    const activeJobs   = allJobs.filter(j => j.status !== 'submitted' && !isInactiveType(j))
-    const submittedMo  = allJobs.filter(j => j.status === 'submitted' && (j.last_updated_at||'').startsWith(month)).length
-    const workload     = Math.round((activeJobs.length / maxActive) * 100)
-    const overdueCount = activeJobs.filter(isOverdue).length
-    return `<div class="team-card" onclick="showMemberHistory('${m}')">
-      <div class="team-card-name">
-        <div class="team-card-avatar">${initials(m)}</div>
-        ${m}
+function renderTeamSubNav() {
+  const nav = document.getElementById('teamSubNav')
+  if (!nav) return
+  nav.innerHTML = `
+    <button class="team-subnav-btn ${teamSubView==='list'?'active':''}" onclick="setTeamSubView('list')">👥 Members</button>
+    <button class="team-subnav-btn ${teamSubView==='performance'?'active':''}" onclick="setTeamSubView('performance')">📊 Performance</button>
+    <button class="team-subnav-btn ${teamSubView==='attendance'?'active':''}" onclick="setTeamSubView('attendance')">🗓 Attendance</button>
+  `
+}
+
+window.setTeamSubView = function(v) {
+  teamSubView = v
+  renderTeam()
+}
+
+function renderTeamList() {
+  const container = document.getElementById('teamContent')
+  container.innerHTML = `<div class="team-list">` +
+    teamMembers.map(m => {
+      const hasJob = memberHasJob(m)
+      const allJobs = jobs.filter(j => j.assigned === m)
+      const activeCount = allJobs.filter(j => j.status !== 'submitted' && !isInactiveType(j)).length
+      return `<div class="team-list-item ${hasJob?'has-job':'no-job'}" onclick="toggleMemberExpand('${m}')">
+        <div class="tli-left">
+          <div class="tli-avatar">${initials(m)}</div>
+          <div>
+            <div class="tli-name">${m}</div>
+            <div class="tli-status">${hasJob?`<span class="tli-badge tli-active">${activeCount} active job${activeCount!==1?'s':''}</span>`:'<span class="tli-badge tli-free">Available</span>'}</div>
+          </div>
+        </div>
+        <div class="tli-right">
+          <span class="tli-total">${allJobs.length} total jobs</span>
+          <span class="tli-chevron" id="chev-${m}">▶</span>
+        </div>
       </div>
-      <div class="team-stat">Active jobs: <span class="team-stat-val">${activeJobs.length}</span></div>
-      <div class="team-stat">Submitted this month: <span class="team-stat-val">${submittedMo}</span></div>
-      ${overdueCount ? `<div class="team-stat" style="color:var(--red);">Overdue: <span style="font-weight:700;">${overdueCount}</span></div>` : ''}
-      <div class="workload-bar-wrap"><div class="workload-bar" style="width:${workload}%"></div></div>
-    </div>`
-  }).join('')
-
-  if (selectedMemberForHistory) showMemberHistory(selectedMemberForHistory)
+      <div class="tli-expand" id="expand-${m}" style="display:none;">
+        <div class="tli-expand-inner">
+          <div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.07em;margin-bottom:10px;">Job History</div>
+          ${renderMemberJobHistory(m)}
+        </div>
+      </div>`
+    }).join('') +
+  `</div>`
 }
 
-window.showMemberHistory = function(name) {
-  selectedMemberForHistory = name
-  const section = document.getElementById('teamMemberHistory')
-  section.style.display = 'block'
-  document.getElementById('historyMemberName').textContent = name + ' — job history'
-  const memberJobs = jobs.filter(j => j.assigned === name).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-  const tbody = document.getElementById('historyJobBody')
-  tbody.innerHTML = memberJobs.length
-    ? memberJobs.map(j => {
-        const a = accts[j.acct] || accts[0]
-        return `<tr>
-          <td class="client-name">${j.client}${j.product?`<div class="product-sub">${j.product}</div>`:''}</td>
-          <td><span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;">
-            <span style="width:6px;height:6px;border-radius:50%;background:${a.color};"></span>${a.name}</span></td>
-          <td><select class="status-select" disabled>${statusOptions(j.status)}</select></td>
-          <td style="font-size:12px;color:var(--text3);">${j.created_at ? timeAgo(j.created_at) : '—'}</td>
-        </tr>`
-      }).join('')
-    : `<tr><td colspan="4"><div class="empty">No jobs assigned to ${name}.</div></td></tr>`
+function renderMemberJobHistory(name) {
+  const memberJobs = jobs.filter(j => j.assigned === name).sort((a,b) => new Date(b.created_at)-new Date(a.created_at))
+  if (!memberJobs.length) return `<div style="color:var(--text3);font-size:13px;">No jobs assigned yet.</div>`
+  return `<table style="width:100%;border-collapse:collapse;">
+    <thead><tr>
+      <th style="text-align:left;font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;padding:5px 10px;border-bottom:1px solid var(--border);">Client</th>
+      <th style="text-align:left;font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;padding:5px 10px;border-bottom:1px solid var(--border);">Account</th>
+      <th style="text-align:left;font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;padding:5px 10px;border-bottom:1px solid var(--border);">Status</th>
+      <th style="text-align:left;font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;padding:5px 10px;border-bottom:1px solid var(--border);">Created</th>
+    </tr></thead>
+    <tbody>
+    ${memberJobs.map(j => {
+      const a = accts[j.acct] || accts[0]
+      return `<tr>
+        <td style="padding:7px 10px;font-size:12px;border-bottom:1px solid var(--border);"><span style="font-weight:600;">${j.client}</span>${j.product?`<div style="font-size:11px;color:var(--text3);">${j.product}</div>`:''}</td>
+        <td style="padding:7px 10px;font-size:12px;border-bottom:1px solid var(--border);"><span style="display:inline-flex;align-items:center;gap:5px;"><span style="width:6px;height:6px;border-radius:50%;background:${a.color};"></span>${a.name}</span></td>
+        <td style="padding:7px 10px;font-size:12px;border-bottom:1px solid var(--border);">${STATUSES[j.status]?.label||j.status}</td>
+        <td style="padding:7px 10px;font-size:12px;border-bottom:1px solid var(--border);color:var(--text3);">${j.created_at?timeAgo(j.created_at):'—'}</td>
+      </tr>`
+    }).join('')}
+    </tbody>
+  </table>`
 }
 
-// ─── NOTES VIEW ───────────────────────────────────────────────
-function renderNotesView() {
-  // Scratchpad tabs
-  const tabs = document.getElementById('scratchTabs')
-  if (tabs) {
-    tabs.innerHTML = accts.map(a =>
-      `<button class="scratch-tab ${activeScratchTab===a.name?'active':''}" onclick="setScratchTab('${a.name}')">${a.name}</button>`
-    ).join('')
+window.toggleMemberExpand = function(name) {
+  const expand = document.getElementById('expand-'+name)
+  const chev   = document.getElementById('chev-'+name)
+  if (!expand) return
+  const open = expand.style.display === 'block'
+  document.querySelectorAll('.tli-expand').forEach(el => { el.style.display='none' })
+  document.querySelectorAll('.tli-chevron').forEach(el => { el.textContent='▶' })
+  if (!open) { expand.style.display='block'; if(chev) chev.textContent='▼' }
+}
+
+function getFilteredRange(start, end) {
+  const s = start ? new Date(start) : null
+  const e = end   ? new Date(end + 'T23:59:59') : null
+  return { s, e }
+}
+
+function renderTeamPerformance() {
+  const { s, e } = getFilteredRange(perfDateStart, perfDateEnd)
+  const container = document.getElementById('teamContent')
+
+  const rows = teamMembers.map(m => {
+    let mJobs = jobs.filter(j => j.assigned === m)
+    if (s || e) {
+      mJobs = mJobs.filter(j => {
+        const d = new Date(j.created_at)
+        return (!s || d >= s) && (!e || d <= e)
+      })
+    }
+    const activeJobs   = mJobs.filter(j => j.status !== 'submitted' && !isInactiveType(j))
+    const submitted    = mJobs.filter(j => j.status === 'submitted')
+    const overdue      = activeJobs.filter(isOverdue)
+    const hasJob       = memberHasJob(m)
+    return { m, mJobs, activeJobs, submitted, overdue, hasJob }
+  })
+
+  container.innerHTML = `
+    <div class="perf-header">
+      <div>
+        <div style="font-size:13px;font-weight:700;color:var(--text2);">Performance Overview</div>
+        <div style="font-size:12px;color:var(--text3);">Filter by date range to see stats for a specific period</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <label style="font-size:12px;color:var(--text2);">From</label>
+        <input type="date" style="max-width:150px;" value="${perfDateStart}" onchange="setPerfStart(this.value)" />
+        <label style="font-size:12px;color:var(--text2);">To</label>
+        <input type="date" style="max-width:150px;" value="${perfDateEnd}" onchange="setPerfEnd(this.value)" />
+        <button class="btn btn-ghost" style="font-size:12px;padding:5px 10px;" onclick="clearPerfDates()">Clear</button>
+        <button class="btn btn-primary" style="font-size:12px;padding:5px 10px;" onclick="downloadPerfCSV()">⬇ CSV</button>
+      </div>
+    </div>
+    <div class="perf-table-wrap">
+    <table style="width:100%;border-collapse:collapse;">
+      <thead><tr>
+        <th style="text-align:left;font-size:11px;color:var(--text3);text-transform:uppercase;padding:9px 14px;border-bottom:1px solid var(--border);background:var(--bg3);">Member</th>
+        <th style="text-align:center;font-size:11px;color:var(--text3);text-transform:uppercase;padding:9px 14px;border-bottom:1px solid var(--border);background:var(--bg3);">Total Jobs</th>
+        <th style="text-align:center;font-size:11px;color:var(--text3);text-transform:uppercase;padding:9px 14px;border-bottom:1px solid var(--border);background:var(--bg3);">Active</th>
+        <th style="text-align:center;font-size:11px;color:var(--text3);text-transform:uppercase;padding:9px 14px;border-bottom:1px solid var(--border);background:var(--bg3);">Submitted</th>
+        <th style="text-align:center;font-size:11px;color:var(--text3);text-transform:uppercase;padding:9px 14px;border-bottom:1px solid var(--border);background:var(--bg3);">Overdue</th>
+        <th style="text-align:left;font-size:11px;color:var(--text3);text-transform:uppercase;padding:9px 14px;border-bottom:1px solid var(--border);background:var(--bg3);">Status</th>
+      </tr></thead>
+      <tbody>
+      ${rows.map(r => `
+        <tr>
+          <td style="padding:10px 14px;border-bottom:1px solid var(--border);">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <div style="width:30px;height:30px;border-radius:50%;background:var(--purple-bg);color:#a090f8;border:1px solid var(--purple-border);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;">${initials(r.m)}</div>
+              <span style="font-weight:600;font-size:13px;">${r.m}</span>
+            </div>
+          </td>
+          <td style="padding:10px 14px;border-bottom:1px solid var(--border);text-align:center;font-weight:700;">${r.mJobs.length}</td>
+          <td style="padding:10px 14px;border-bottom:1px solid var(--border);text-align:center;color:var(--blue);">${r.activeJobs.length}</td>
+          <td style="padding:10px 14px;border-bottom:1px solid var(--border);text-align:center;color:var(--green);">${r.submitted.length}</td>
+          <td style="padding:10px 14px;border-bottom:1px solid var(--border);text-align:center;${r.overdue.length?'color:var(--red);font-weight:700;':''}">${r.overdue.length||'—'}</td>
+          <td style="padding:10px 14px;border-bottom:1px solid var(--border);">${r.hasJob?'<span class="tli-badge tli-active">Has active job</span>':'<span class="tli-badge tli-free">Available</span>'}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+    </div>
+  `
+}
+
+window.setPerfStart = v => { perfDateStart = v; renderTeam() }
+window.setPerfEnd   = v => { perfDateEnd   = v; renderTeam() }
+window.clearPerfDates = () => { perfDateStart = ''; perfDateEnd = ''; renderTeam() }
+
+window.downloadPerfCSV = function() {
+  const { s, e } = getFilteredRange(perfDateStart, perfDateEnd)
+  const rows = teamMembers.map(m => {
+    let mJobs = jobs.filter(j => j.assigned === m)
+    if (s || e) mJobs = mJobs.filter(j => { const d=new Date(j.created_at); return (!s||d>=s)&&(!e||d<=e) })
+    const activeJobs  = mJobs.filter(j => j.status !== 'submitted' && !isInactiveType(j))
+    const submitted   = mJobs.filter(j => j.status === 'submitted')
+    const overdue     = activeJobs.filter(isOverdue)
+    return [m, mJobs.length, activeJobs.length, submitted.length, overdue.length]
+  })
+  const header = ['Member','Total Jobs','Active','Submitted','Overdue']
+  const csv = [header, ...rows].map(r => r.join(',')).join('\n')
+  downloadCSV(csv, `performance${perfDateStart?'_'+perfDateStart:''}${perfDateEnd?'_to_'+perfDateEnd:''}.csv`)
+}
+
+// ─── ATTENDANCE ───────────────────────────────────────────────
+async function loadAttendance() {
+  try {
+    const { data } = await supabase.from('attendance').select('*').order('date', { ascending: false })
+    attendance = data || []
+  } catch(e) { attendance = [] }
+}
+
+function renderTeamAttendance() {
+  const { s, e } = getFilteredRange(attDateStart, attDateEnd)
+  const container = document.getElementById('teamContent')
+
+  let filtered = [...attendance]
+  if (s || e) filtered = filtered.filter(a => { const d=new Date(a.date); return (!s||d>=s)&&(!e||d<=e) })
+  filtered.sort((a,b) => b.date.localeCompare(a.date) || a.member.localeCompare(b.member))
+
+  // Group by date
+  const byDate = {}
+  for (const rec of filtered) {
+    if (!byDate[rec.date]) byDate[rec.date] = []
+    byDate[rec.date].push(rec)
   }
-  const area = document.getElementById('scratchArea')
-  if (area) area.value = scratchpads[activeScratchTab] || ''
+  const sortedDates = Object.keys(byDate).sort().reverse()
 
-  // Client notes
-  renderClientNotesList()
-}
-
-window.setScratchTab = function(name) {
-  activeScratchTab = name
-  const tabs = document.getElementById('scratchTabs')
-  if (tabs) tabs.querySelectorAll('.scratch-tab').forEach(t => t.classList.toggle('active', t.textContent === name))
-  const area = document.getElementById('scratchArea')
-  if (area) area.value = scratchpads[name] || ''
-}
-
-window.saveScratch = async function() {
-  const val = document.getElementById('scratchArea')?.value || ''
-  scratchpads[activeScratchTab] = val
-  await saveSetting('scratchpads', scratchpads)
-  toast('Saved ✓')
-}
-
-function renderClientNotesList() {
-  const sel = document.getElementById('clientNoteSelect')
-  if (!sel) return
-  const current = sel.value
-  sel.innerHTML = `<option value="">— select client —</option>` +
-    clients.map(c => `<option value="${c.name}" ${current===c.name?'selected':''}>${c.name}</option>`).join('')
-  if (current) loadClientNotes(current)
-}
-
-window.onClientNoteChange = function() {
-  const val = document.getElementById('clientNoteSelect')?.value
-  if (val) loadClientNotes(val)
-  else document.getElementById('clientNotesFeed').innerHTML = ''
-}
-
-async function loadClientNotes(name) {
-  const { data } = await supabase.from('client_notes').select('*').eq('client_name', name).order('created_at', { ascending: false })
-  const feed = document.getElementById('clientNotesFeed')
-  if (!feed) return
-  const notes = data || []
-  feed.innerHTML = notes.length
-    ? notes.map(n => `<div class="note-entry">
-        <div class="note-text">${escapeHtml(n.note)}</div>
-        <div class="note-time">${timeAgo(n.created_at)}</div>
-        <button class="note-del" onclick="deleteClientNote('${n.id}','${name}')">×</button>
-      </div>`).join('')
-    : '<div style="color:var(--text3);font-size:13px;padding:10px 0;">No notes for this client.</div>'
-}
-
-function escapeHtml(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>')
-}
-
-window.addClientNote = async function() {
-  const name = document.getElementById('clientNoteSelect')?.value
-  const text = document.getElementById('clientNoteText')?.value?.trim()
-  if (!name || !text) { toast('Select a client and enter a note', 'error'); return }
-  const { data } = await supabase.from('client_notes').insert({ client_name: name, note: text }).select().single()
-  document.getElementById('clientNoteText').value = ''
-  if (data) await loadClientNotes(name)
-  toast('Note added ✓')
-}
-
-window.deleteClientNote = async function(id, name) {
-  if (!confirm('Delete this note?')) return
-  await supabase.from('client_notes').delete().eq('id', id)
-  await loadClientNotes(name)
-  toast('Note deleted')
-}
-
-// ─── TEMPLATES ────────────────────────────────────────────────
-async function loadTemplates() {
-  const { data } = await supabase.from('job_templates').select('*').order('created_at')
-  templates = data || []
-}
-
-function renderTemplateChips(containerId) {
-  const el = document.getElementById(containerId)
-  if (!el) return
-  if (!templates.length) { el.innerHTML = '<span style="color:var(--text3);font-size:12px;">No templates saved yet.</span>'; return }
-  el.innerHTML = templates.map(t =>
-    `<span class="template-chip" onclick="applyTemplate('${t.id}')">
-      ⚡ ${t.name}
-      <button class="tc-del" onclick="event.stopPropagation();deleteTemplate('${t.id}')">×</button>
-    </span>`
-  ).join('')
-}
-
-window.applyTemplate = function(id) {
-  const t = templates.find(x => x.id === id)
-  if (!t) return
-  const prefix = document.getElementById('ej-id') ? 'ej' : 'aj'
-  if (document.getElementById(`${prefix}-jobtype`)) document.getElementById(`${prefix}-jobtype`).value = t.job_type || ''
-  if (document.getElementById(`${prefix}-status`))  document.getElementById(`${prefix}-status`).value  = t.status  || 'unassigned'
-  if (document.getElementById(`${prefix}-notes`))   document.getElementById(`${prefix}-notes`).value   = t.notes   || ''
-  toast(`Template "${t.name}" applied ✓`)
-}
-
-window.saveAsTemplate = async function(prefix) {
-  const name = prompt('Template name (e.g. "Instagram Ad"):')
-  if (!name?.trim()) return
-  const row = {
-    name:     name.trim(),
-    job_type: document.getElementById(`${prefix}-jobtype`)?.value || null,
-    status:   document.getElementById(`${prefix}-status`)?.value  || 'unassigned',
-    notes:    document.getElementById(`${prefix}-notes`)?.value   || null,
+  // Stats by member
+  const memberStats = {}
+  for (const m of teamMembers) {
+    const recs = filtered.filter(r => r.member === m)
+    memberStats[m] = { days: recs.length }
   }
-  const { data } = await supabase.from('job_templates').insert(row).select().single()
-  if (data) { templates.push(data); renderTemplateChips('aj-templates'); renderTemplateChips('ej-templates') }
-  toast(`Template "${name.trim()}" saved ✓`)
+
+  container.innerHTML = `
+    <div class="perf-header">
+      <div>
+        <div style="font-size:13px;font-weight:700;color:var(--text2);">Attendance Log</div>
+        <div style="font-size:12px;color:var(--text3);">Mark check-ins per member per day</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <label style="font-size:12px;color:var(--text2);">From</label>
+        <input type="date" style="max-width:150px;" value="${attDateStart}" onchange="setAttStart(this.value)" />
+        <label style="font-size:12px;color:var(--text2);">To</label>
+        <input type="date" style="max-width:150px;" value="${attDateEnd}" onchange="setAttEnd(this.value)" />
+        <button class="btn btn-ghost" style="font-size:12px;padding:5px 10px;" onclick="clearAttDates()">Clear</button>
+        <button class="btn btn-primary" style="font-size:12px;padding:5px 10px;" onclick="downloadAttCSV()">⬇ CSV</button>
+      </div>
+    </div>
+
+    <div class="card" style="padding:18px;margin-bottom:16px;">
+      <div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.07em;margin-bottom:12px;">Mark Attendance</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <select id="att-member" style="max-width:200px;">
+          <option value="">— select member —</option>
+          ${teamMembers.map(m=>`<option value="${m}">${m}</option>`).join('')}
+        </select>
+        <input type="date" id="att-date" value="${todayStr()}" style="max-width:170px;" />
+        <input type="time" id="att-time" value="${new Date().toTimeString().slice(0,5)}" style="max-width:130px;" />
+        <button class="btn btn-primary" onclick="markAttendance()">Mark Check-in</button>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-bottom:16px;">
+      ${teamMembers.map(m => {
+        const stat = memberStats[m]
+        return `<div style="background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;">
+          <div style="font-size:12px;font-weight:700;margin-bottom:4px;">${m}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--accent);">${stat.days}</div>
+          <div style="font-size:11px;color:var(--text3);">days present${attDateStart||attDateEnd?' (filtered)':''}</div>
+        </div>`
+      }).join('')}
+    </div>
+
+    ${sortedDates.length ? sortedDates.map(date => {
+      const recs = byDate[date]
+      return `<div class="card" style="margin-bottom:10px;overflow:hidden;">
+        <div style="padding:10px 16px;background:var(--bg3);border-bottom:1px solid var(--border);font-size:12px;font-weight:700;color:var(--text2);">
+          ${new Date(date+'T12:00').toLocaleDateString('en-GB',{weekday:'long',day:'2-digit',month:'short',year:'numeric'})}
+        </div>
+        ${recs.map(r => `<div style="display:flex;align-items:center;gap:12px;padding:9px 16px;border-bottom:1px solid var(--border);">
+          <div style="width:28px;height:28px;border-radius:50%;background:var(--purple-bg);color:#a090f8;border:1px solid var(--purple-border);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;">${initials(r.member)}</div>
+          <span style="flex:1;font-size:13px;font-weight:600;">${r.member}</span>
+          <span style="font-size:12px;color:var(--green);font-weight:600;">✓ ${r.check_in||'—'}</span>
+          <button onclick="deleteAttendance('${r.id}')" style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:14px;opacity:0.5;padding:0 4px;" title="Remove">×</button>
+        </div>`).join('')}
+      </div>`
+    }).join('') : '<div class="empty">No attendance records for this range.</div>'}
+  `
 }
 
-window.deleteTemplate = async function(id) {
-  if (!confirm('Delete this template?')) return
-  await supabase.from('job_templates').delete().eq('id', id)
-  templates = templates.filter(t => t.id !== id)
-  renderTemplateChips('aj-templates'); renderTemplateChips('ej-templates')
-  toast('Template deleted')
+window.setAttStart = v => { attDateStart = v; renderTeam() }
+window.setAttEnd   = v => { attDateEnd   = v; renderTeam() }
+window.clearAttDates = () => { attDateStart=''; attDateEnd=''; renderTeam() }
+
+window.markAttendance = async function() {
+  const member   = document.getElementById('att-member')?.value
+  const date     = document.getElementById('att-date')?.value
+  const checkIn  = document.getElementById('att-time')?.value
+  if (!member || !date) { toast('Select member and date', 'error'); return }
+  const existing = attendance.find(a => a.member === member && a.date === date)
+  if (existing) { toast('Already marked for this date', 'error'); return }
+  try {
+    const { data, error } = await supabase.from('attendance').insert({ member, date, check_in: checkIn }).select().single()
+    if (error) throw error
+    attendance.unshift(data)
+    toast(`${member} marked present ✓`)
+    renderTeam()
+  } catch(e) {
+    // Fallback: store in local state if table doesn't exist yet
+    attendance.unshift({ id: Date.now().toString(), member, date, check_in: checkIn })
+    toast(`${member} marked present ✓ (local)`)
+    renderTeam()
+  }
+}
+
+window.deleteAttendance = async function(id) {
+  if (!confirm('Remove this attendance record?')) return
+  try {
+    await supabase.from('attendance').delete().eq('id', id)
+  } catch(e) {}
+  attendance = attendance.filter(a => a.id !== id)
+  renderTeam()
+  toast('Record removed')
+}
+
+window.downloadAttCSV = function() {
+  const { s, e } = getFilteredRange(attDateStart, attDateEnd)
+  let filtered = [...attendance]
+  if (s || e) filtered = filtered.filter(a => { const d=new Date(a.date); return (!s||d>=s)&&(!e||d<=e) })
+  filtered.sort((a,b) => a.date.localeCompare(b.date)||a.member.localeCompare(b.member))
+  const header = ['Member','Date','Check-in Time']
+  const rows = filtered.map(r => [r.member, r.date, r.check_in||''])
+  const csv = [header, ...rows].map(r => r.join(',')).join('\n')
+  downloadCSV(csv, `attendance${attDateStart?'_'+attDateStart:''}${attDateEnd?'_to_'+attDateEnd:''}.csv`)
+}
+
+function downloadCSV(csv, filename) {
+  const blob = new Blob([csv], { type: 'text/csv' })
+  const url  = URL.createObjectURL(blob)
+  const a    = document.createElement('a')
+  a.href = url; a.download = filename; a.click()
+  URL.revokeObjectURL(url)
 }
 
 // ─── Render Jobs ──────────────────────────────────────────────
@@ -648,19 +793,13 @@ function renderJobs() {
         const typeBadge  = j.job_type ? `<span class="jtype-${j.job_type}">${JOB_TYPES[j.job_type]?.label||j.job_type}</span>` : '<span style="color:var(--text3);font-size:11px;">—</span>'
         const assignCell = isInactiveType(j) ? '<span style="color:var(--text3);font-size:11px;">—</span>'
           : (j.assigned ? `<span class="assignee-tag">${j.assigned}</span>` : `<span class="unassigned-tag">⚠ Unassigned</span>`)
-        const canPin = !j.pinned && pinnedCount >= MAX_PINS
-        const pinBtn = !isInactiveType(j) && j.status !== 'submitted'
-          ? `<span class="pin-icon ${j.pinned?'pinned':''}" onclick="togglePin('${j.id}')" title="${j.pinned?'Unpin':'Pin to top'}">${j.pinned?'📌':'📍'}</span>`
-          : ''
+        const isPinnable = !isInactiveType(j) && j.status !== 'submitted'
         return `<tr class="${rowClass(j)}">
           <td>
-            <div style="display:flex;align-items:flex-start;gap:6px;">
-              ${pinBtn}
-              <div>
-                <div class="client-name">${j.client}</div>
-                ${j.product?`<div class="product-sub">${j.product}</div>`:''}
-                <div class="job-comms-row">${commBadgesForJob(j)}</div>
-              </div>
+            <div>
+              <div class="client-name">${j.client}</div>
+              ${j.product?`<div class="product-sub">${j.product}</div>`:''}
+              <div class="job-comms-row">${commBadgesForJob(j)}</div>
             </div>
           </td>
           <td>${typeBadge}</td>
@@ -676,6 +815,7 @@ function renderJobs() {
               <button class="btn-action" onclick="toggleMenu(event,'jmenu-${j.id}')">•••</button>
               <div class="action-menu" id="jmenu-${j.id}">
                 <div class="action-item" onclick="openEditJob('${j.id}')">✏ Edit</div>
+                ${isPinnable ? `<div class="action-item" onclick="togglePin('${j.id}')">${j.pinned?'📍 Unpin':'📌 Pin to top'}</div>` : ''}
                 <div class="action-item" onclick="openCommTracking('${j.id}')">💬 Comm tracking</div>
                 <div class="action-item" onclick="openJobLog('${j.id}')">📋 Activity log</div>
                 <div class="action-item action-item-danger" onclick="removeJob('${j.id}')">🗑 Delete</div>
@@ -690,7 +830,7 @@ function renderJobs() {
 window.setTab    = v => { activeTab    = v; renderTabs();      renderJobs() }
 window.setFilter = v => { activeStatus = v; renderFilterBar(); renderJobs() }
 
-// ─── Pin ──────────────────────────────────────────────────────
+// ─── Pin (now only via action menu) ──────────────────────────
 window.togglePin = async function(id) {
   const j = jobs.find(x => x.id === id); if (!j) return
   const newPinned = !j.pinned
@@ -714,13 +854,12 @@ function renderClients() {
           <td><span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;">
             <span style="width:7px;height:7px;border-radius:50%;background:${a.color};flex-shrink:0;"></span>${a.name}</span></td>
           <td style="color:var(--text2);font-size:12px;max-width:180px;">${c.prefs||'—'}</td>
-          <td><div style="font-size:12px;color:var(--text2);">${c.last_job||'—'}</div>${lc?`<div style="margin-top:3px;">${contactStatus(lc)}</div>`:''}</td>
+          <td><div style="font-size:12px;color:var(--text2);">${c.last_job||'—'}</div></td>
           <td>
             <div class="action-menu-wrap">
               <button class="btn-action" onclick="toggleMenu(event,'cmenu-${c.id}')">•••</button>
               <div class="action-menu" id="cmenu-${c.id}">
                 <div class="action-item" onclick="openEditClient('${c.id}')">✏ Edit</div>
-                <div class="action-item action-item-danger" onclick="confirmRemoveClient('${c.id}','${c.name.replace(/'/g,"\\'")}')">🗑 Delete</div>
               </div>
             </div>
           </td>
@@ -741,14 +880,14 @@ function renderComms() {
           <td><div style="display:flex;align-items:center;gap:10px;"><div class="avatar">${initials(c.client)}</div><span class="client-name">${c.client}</span></div></td>
           <td>${pills||'—'}</td>
           <td style="color:var(--text2);font-size:12px;">${c.handle||'—'}</td>
-          <td><div style="display:flex;align-items:center;gap:8px;">${contactAge(c.last_date)}<button class="btn-today" onclick="markToday('${c.id}')">mark today</button></div></td>
+          <td>${contactAge(c.last_date)}</td>
           <td>${contactStatus(c.last_date)}</td>
           <td>
             <div class="action-menu-wrap">
               <button class="btn-action" onclick="toggleMenu(event,'mmenu-${c.id}')">•••</button>
               <div class="action-menu" id="mmenu-${c.id}">
                 <div class="action-item" onclick="openEditComm('${c.id}')">✏ Edit</div>
-                <div class="action-item action-item-danger" onclick="confirmRemoveComm('${c.id}')">🗑 Delete</div>
+                <div class="action-item" onclick="markToday('${c.id}')">✅ Mark today</div>
               </div>
             </div>
           </td>
@@ -776,21 +915,23 @@ function renderLog() {
 
 // ─── Render Settings ──────────────────────────────────────────
 function renderSettings() {
-  // Team members — locked unless in edit mode
   const tmContainer = document.getElementById('teamMembersContainer')
   if (tmContainer) {
     if (!teamEditMode) {
       tmContainer.innerHTML = teamMembers.length
-        ? teamMembers.map(m => `<div class="member-row"><span class="mr-name">${m}</span></div>`).join('')
+        ? `<div class="settings-member-grid">${teamMembers.map(m => `<div class="settings-member-chip">
+            <div class="smc-avatar">${initials(m)}</div>
+            <span>${m}</span>
+          </div>`).join('')}</div>`
         : '<span style="color:var(--text3);font-size:13px;">No team members yet.</span>'
     } else {
       tmContainer.innerHTML = (teamMembers.length
-        ? teamMembers.map((m, i) =>
+        ? `<div style="margin-bottom:10px;">${teamMembers.map((m, i) =>
             `<div class="member-row">
               <span class="mr-name">${m}</span>
               <button class="btn-icon-round active-btn" onclick="confirmRemoveMember(${i},'${m.replace(/'/g,"\\'")}')">−</button>
             </div>`
-          ).join('')
+          ).join('')}</div>`
         : '<span style="color:var(--text3);font-size:13px;">No team members.</span>') +
         `<div style="display:flex;gap:8px;margin-top:10px;">
           <input type="text" id="newMemberInput" placeholder="Add member name" style="max-width:220px;" onkeydown="if(event.key==='Enter')addMember()" />
@@ -801,7 +942,6 @@ function renderSettings() {
     if (editBtn) { editBtn.textContent = teamEditMode ? 'Done' : '✏ Edit team'; editBtn.className = teamEditMode ? 'btn btn-primary' : 'btn btn-ghost' }
   }
 
-  // Accounts
   document.getElementById('acctList').innerHTML = accts.map((a, i) =>
     `<div class="acct-manage-row">
       <span style="width:12px;height:12px;border-radius:50%;background:${a.color};box-shadow:0 0 6px ${a.color};flex-shrink:0;display:inline-block;"></span>
@@ -817,7 +957,6 @@ function renderSettings() {
     </div>`
   ).join('')
 
-  // Inactivity days
   const inp = document.getElementById('inactivityDaysInput')
   if (inp) inp.value = inactivityDays
 }
@@ -841,14 +980,6 @@ window.confirmRemoveAcct = function(i, name) {
     if (typed !== name) { toast('Name did not match', 'error'); return }
   } else { if (!confirm(`Remove account "${name}"?`)) return }
   accts.splice(i, 1); saveSetting('accounts', accts); renderAll(); toast('Account removed')
-}
-window.confirmRemoveClient = function(id, name) {
-  if (!confirm(`Delete client "${name}"?\nAlso removes Communications entries.\nCannot be undone.`)) return
-  removeClientById(id, name)
-}
-window.confirmRemoveComm = function(id) {
-  if (!confirm('Delete this contact entry? Cannot be undone.')) return
-  removeCommById(id)
 }
 
 // ─── Add Job Modal ────────────────────────────────────────────
@@ -1108,6 +1239,56 @@ window.onPlatformInputKey = function(e, c) {
   if(!el._values.includes(val)){el._values.push(val);renderPlatformMulti(c,el._values)}else e.target.value=''
 }
 
+// ─── Templates ────────────────────────────────────────────────
+async function loadTemplates() {
+  const { data } = await supabase.from('job_templates').select('*').order('created_at')
+  templates = data || []
+}
+
+function renderTemplateChips(containerId) {
+  const el = document.getElementById(containerId)
+  if (!el) return
+  if (!templates.length) { el.innerHTML = '<span style="color:var(--text3);font-size:12px;">No templates saved yet.</span>'; return }
+  el.innerHTML = templates.map(t =>
+    `<span class="template-chip" onclick="applyTemplate('${t.id}')">
+      ⚡ ${t.name}
+      <button class="tc-del" onclick="event.stopPropagation();deleteTemplate('${t.id}')">×</button>
+    </span>`
+  ).join('')
+}
+
+window.applyTemplate = function(id) {
+  const t = templates.find(x => x.id === id)
+  if (!t) return
+  const prefix = document.getElementById('ej-id') ? 'ej' : 'aj'
+  if (document.getElementById(`${prefix}-jobtype`)) document.getElementById(`${prefix}-jobtype`).value = t.job_type || ''
+  if (document.getElementById(`${prefix}-status`))  document.getElementById(`${prefix}-status`).value  = t.status  || 'unassigned'
+  if (document.getElementById(`${prefix}-notes`))   document.getElementById(`${prefix}-notes`).value   = t.notes   || ''
+  toast(`Template "${t.name}" applied ✓`)
+}
+
+window.saveAsTemplate = async function(prefix) {
+  const name = prompt('Template name (e.g. "Instagram Ad"):')
+  if (!name?.trim()) return
+  const row = {
+    name:     name.trim(),
+    job_type: document.getElementById(`${prefix}-jobtype`)?.value || null,
+    status:   document.getElementById(`${prefix}-status`)?.value  || 'unassigned',
+    notes:    document.getElementById(`${prefix}-notes`)?.value   || null,
+  }
+  const { data } = await supabase.from('job_templates').insert(row).select().single()
+  if (data) { templates.push(data); renderTemplateChips('aj-templates'); renderTemplateChips('ej-templates') }
+  toast(`Template "${name.trim()}" saved ✓`)
+}
+
+window.deleteTemplate = async function(id) {
+  if (!confirm('Delete this template?')) return
+  await supabase.from('job_templates').delete().eq('id', id)
+  templates = templates.filter(t => t.id !== id)
+  renderTemplateChips('aj-templates'); renderTemplateChips('ej-templates')
+  toast('Template deleted')
+}
+
 // ─── Settings ─────────────────────────────────────────────────
 window.addMember = async function() {
   const input = document.getElementById('newMemberInput')
@@ -1160,25 +1341,11 @@ window.removeJob = async function(id) {
   renderAll(); toast('Job deleted')
 }
 
-async function removeClientById(id, name) {
-  await supabase.from('clients').delete().eq('id', id)
-  clients = clients.filter(c => c.id !== id)
-  const mc = comms.filter(c => c.client.toLowerCase() === (name||'').toLowerCase())
-  for (const x of mc) await supabase.from('comms').delete().eq('id', x.id)
-  comms = comms.filter(c => c.client.toLowerCase() !== (name||'').toLowerCase())
-  renderClients(); renderComms(); renderJobs(); toast('Client deleted')
-}
-
 window.markToday = async function(id) {
+  document.querySelectorAll('.action-menu.open').forEach(m => m.classList.remove('open'))
   await supabase.from('comms').update({ last_date: todayStr() }).eq('id', id)
   comms = comms.map(c => c.id === id ? { ...c, last_date: todayStr() } : c)
   renderComms(); renderClients(); renderJobs(); renderToday(); toast('Last contact updated ✓')
-}
-
-async function removeCommById(id) {
-  await supabase.from('comms').delete().eq('id', id)
-  comms = comms.filter(c => c.id !== id)
-  renderComms(); renderJobs(); renderToday(); toast('Contact deleted')
 }
 
 // ─── Render All ───────────────────────────────────────────────
@@ -1216,9 +1383,6 @@ function mount() {
     <div class="nav-item" data-view="team" onclick="showView('team')">
       <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5" cy="5" r="2"/><circle cx="11" cy="5" r="2"/><path d="M1 13c0-2 2-3 4-3s4 1 4 3"/><path d="M11 10c1.5 0 3 .8 3 3"/></svg>Team
     </div>
-    <div class="nav-item" data-view="notes" onclick="showView('notes')">
-      <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3h10v8l-3 3H3z"/><path d="M6 6h4M6 9h2"/></svg>Notes
-    </div>
     <div class="nav-item" data-view="log" onclick="showView('log')">
       <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6"/></svg>Activity log
     </div>
@@ -1249,7 +1413,7 @@ function mount() {
     <!-- JOBS -->
     <div class="view" id="view-jobs">
       <div class="page-header">
-        <div><div class="page-title">Jobs</div><div class="page-sub">📌 Pinned · then unassigned · overdue · follow-up · normal · inactive</div></div>
+        <div><div class="page-title">Jobs</div><div class="page-sub">📌 Pinned (via ••• menu) · unassigned · overdue · follow-up · normal · inactive</div></div>
         <button class="btn btn-primary" onclick="openAddJob()">+ Add job</button>
       </div>
       <div class="metrics" id="metrics"></div>
@@ -1271,10 +1435,10 @@ function mount() {
 
     <!-- CLIENTS -->
     <div class="view" id="view-clients">
-      <div class="page-header"><div><div class="page-title">Client directory</div><div class="page-sub">Auto-managed via Jobs</div></div></div>
+      <div class="page-header"><div><div class="page-title">Client directory</div><div class="page-sub">Auto-managed via Jobs · removal only from Jobs tab</div></div></div>
       <div class="card">
         <div class="table-wrap"><table>
-          <thead><tr><th>Client</th><th>Account</th><th>Preferences</th><th>Last job / Contact</th><th></th></tr></thead>
+          <thead><tr><th>Client</th><th>Account</th><th>Preferences</th><th>Last job</th><th></th></tr></thead>
           <tbody id="clientBody"></tbody>
         </table></div>
       </div>
@@ -1282,7 +1446,7 @@ function mount() {
 
     <!-- COMMS -->
     <div class="view" id="view-comms">
-      <div class="page-header"><div><div class="page-title">Communications</div><div class="page-sub">Auto-managed via Jobs</div></div></div>
+      <div class="page-header"><div><div class="page-title">Communications</div><div class="page-sub">Auto-managed via Jobs · use ••• to mark today or edit</div></div></div>
       <div class="card">
         <div class="table-wrap"><table>
           <thead><tr><th>Client</th><th>Platforms</th><th>Handle</th><th>Last contact</th><th>Status</th><th></th></tr></thead>
@@ -1293,41 +1457,9 @@ function mount() {
 
     <!-- TEAM -->
     <div class="view" id="view-team">
-      <div class="page-header"><div><div class="page-title">Team</div><div class="page-sub">Workload, performance and job history per member</div></div></div>
-      <div class="team-grid" id="teamGrid"></div>
-      <div id="teamMemberHistory" style="display:none;">
-        <div class="card">
-          <div class="card-header"><span class="card-title" id="historyMemberName">Job history</span></div>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Client / Product</th><th>Account</th><th>Status</th><th>Created</th></tr></thead>
-            <tbody id="historyJobBody"></tbody>
-          </table></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- NOTES -->
-    <div class="view" id="view-notes">
-      <div class="page-header"><div><div class="page-title">Notes</div><div class="page-sub">Scratchpads per account + client note history</div></div></div>
-
-      <div class="card" style="padding:20px;">
-        <div class="card-title" style="margin-bottom:12px;">Account scratchpads</div>
-        <div class="scratch-tabs" id="scratchTabs"></div>
-        <textarea class="notes-area" id="scratchArea" placeholder="Type anything — passwords, ideas, links, reminders..."></textarea>
-        <div style="margin-top:8px;"><button class="btn btn-primary" onclick="saveScratch()">Save</button></div>
-      </div>
-
-      <div class="card" style="padding:20px;">
-        <div class="card-title" style="margin-bottom:12px;">Client notes history</div>
-        <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;align-items:center;">
-          <select id="clientNoteSelect" style="max-width:220px;" onchange="onClientNoteChange()"></select>
-        </div>
-        <div id="clientNotesFeed" style="margin-bottom:12px;"></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <textarea id="clientNoteText" placeholder="Add a note for this client..." style="flex:1;min-height:60px;min-width:200px;"></textarea>
-          <button class="btn btn-primary" style="align-self:flex-end;flex:none;" onclick="addClientNote()">Add note</button>
-        </div>
-      </div>
+      <div class="page-header"><div><div class="page-title">Team</div><div class="page-sub">Members, performance and attendance</div></div></div>
+      <div id="teamSubNav" style="display:flex;gap:6px;margin-bottom:20px;flex-wrap:wrap;"></div>
+      <div id="teamContent"></div>
     </div>
 
     <!-- ACTIVITY LOG -->
@@ -1343,7 +1475,7 @@ function mount() {
 
         <div style="margin-bottom:26px;">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-            <div><div class="card-title">Team members</div><div style="font-size:13px;color:var(--text2);margin-top:3px;">Click Edit to add or remove members.</div></div>
+            <div><div class="card-title">Team members</div><div style="font-size:13px;color:var(--text2);margin-top:3px;">Click Edit team to add or remove members.</div></div>
             <button class="btn btn-ghost" id="teamEditBtn" onclick="toggleTeamEdit()">✏ Edit team</button>
           </div>
           <div id="teamMembersContainer"></div>
@@ -1548,6 +1680,8 @@ async function init() {
   comms       = mr.data || []
   activityLog = lr.data || []
   templates   = tr.data || []
+
+  await loadAttendance()
 
   renderAll()
   applyTheme()
