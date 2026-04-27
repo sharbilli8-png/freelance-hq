@@ -69,3 +69,4 @@ Open that URL on any device — phone, tablet, another computer — and your dat
 - **"Database not connected" error** → Double-check your env vars in Vercel. Make sure there are no spaces around the values.
 - **Tables not found** → Re-run the SQL schema in Supabase.
 - **Can't push to GitHub** → Make sure Git is installed and you're authenticated (`git config --global user.email "you@example.com"`).
+"# freelance-hq" 
