@@ -1,0 +1,8 @@
+Important info for freelancehq
+
+anon key: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ1aXN3eGtpdmdpdm5tYXh5dHh1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ5MzkwOTcsImV4cCI6MjA5MDUxNTA5N30.wlMM7hTAmx5vI95mkd180lQd7JEiIvgAmwqqSJv-m3M
+
+project url: https://fuiswxkivgivnmaxytxu.supabase.co
+
+https://github.com/sharbilli8/freelance-hq.git
+
